@@ -1,0 +1,1 @@
+screen=main codec=HEVC yuv444=1 hardware=1 bitrate_change=1 captured=171 encoded=171 dropped=0 keyframes=2 audio_frames=0 capture_us_sum=33744 capture_samples=39 encode_us_sum=1201681 bytes=6300464

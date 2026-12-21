@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/wirelessdock">
+    <file>Main.qml</file>
+    <file>ScreenMap.qml</file>
+  </qresource>
+</RCC>

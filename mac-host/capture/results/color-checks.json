@@ -1,0 +1,284 @@
+{
+  "hevc": {
+    "video": {
+      "vui": {
+        "width": 640,
+        "height": 320,
+        "pix_fmt": "yuv420p",
+        "color_range": "tv",
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709"
+      },
+      "patches": 32,
+      "mean_abs_error": 5.833,
+      "max_abs_error": 13,
+      "grey_rgb": {
+        "0": [
+          0,
+          0,
+          0
+        ],
+        "16": [
+          28,
+          28,
+          28
+        ],
+        "64": [
+          75,
+          75,
+          75
+        ],
+        "128": [
+          135,
+          135,
+          135
+        ],
+        "192": [
+          194,
+          194,
+          194
+        ],
+        "255": [
+          255,
+          255,
+          255
+        ]
+      }
+    },
+    "desktop": {
+      "vui": {
+        "width": 640,
+        "height": 320,
+        "pix_fmt": "yuv420p",
+        "color_range": "tv",
+        "color_space": "bt709",
+        "color_transfer": "iec61966-2-1",
+        "color_primaries": "bt709"
+      },
+      "patches": 32,
+      "mean_abs_error": 0.302,
+      "max_abs_error": 1,
+      "grey_rgb": {
+        "0": [
+          0,
+          0,
+          0
+        ],
+        "16": [
+          16,
+          16,
+          16
+        ],
+        "64": [
+          64,
+          64,
+          64
+        ],
+        "128": [
+          128,
+          128,
+          128
+        ],
+        "192": [
+          192,
+          192,
+          192
+        ],
+        "255": [
+          255,
+          255,
+          255
+        ]
+      }
+    }
+  },
+  "h264": {
+    "video": {
+      "vui": {
+        "width": 640,
+        "height": 320,
+        "pix_fmt": "yuv420p",
+        "color_range": "tv",
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709"
+      },
+      "patches": 32,
+      "mean_abs_error": 5.833,
+      "max_abs_error": 13,
+      "grey_rgb": {
+        "0": [
+          0,
+          0,
+          0
+        ],
+        "16": [
+          28,
+          28,
+          28
+        ],
+        "64": [
+          75,
+          75,
+          75
+        ],
+        "128": [
+          135,
+          135,
+          135
+        ],
+        "192": [
+          194,
+          194,
+          194
+        ],
+        "255": [
+          255,
+          255,
+          255
+        ]
+      }
+    },
+    "desktop": {
+      "vui": {
+        "width": 640,
+        "height": 320,
+        "pix_fmt": "yuv420p",
+        "color_range": "tv",
+        "color_space": "bt709",
+        "color_transfer": "iec61966-2-1",
+        "color_primaries": "bt709"
+      },
+      "patches": 32,
+      "mean_abs_error": 0.302,
+      "max_abs_error": 1,
+      "grey_rgb": {
+        "0": [
+          0,
+          0,
+          0
+        ],
+        "16": [
+          16,
+          16,
+          16
+        ],
+        "64": [
+          64,
+          64,
+          64
+        ],
+        "128": [
+          128,
+          128,
+          128
+        ],
+        "192": [
+          192,
+          192,
+          192
+        ],
+        "255": [
+          255,
+          255,
+          255
+        ]
+      }
+    }
+  },
+  "hevc444": {
+    "video": {
+      "vui": {
+        "width": 640,
+        "height": 320,
+        "pix_fmt": "yuv444p",
+        "color_range": "tv",
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709"
+      },
+      "patches": 32,
+      "mean_abs_error": 5.885,
+      "max_abs_error": 13,
+      "grey_rgb": {
+        "0": [
+          0,
+          0,
+          0
+        ],
+        "16": [
+          28,
+          28,
+          28
+        ],
+        "64": [
+          75,
+          75,
+          75
+        ],
+        "128": [
+          135,
+          135,
+          135
+        ],
+        "192": [
+          194,
+          194,
+          194
+        ],
+        "255": [
+          255,
+          255,
+          255
+        ]
+      }
+    },
+    "desktop": {
+      "vui": {
+        "width": 640,
+        "height": 320,
+        "pix_fmt": "yuv444p",
+        "color_range": "tv",
+        "color_space": "bt709",
+        "color_transfer": "iec61966-2-1",
+        "color_primaries": "bt709"
+      },
+      "patches": 32,
+      "mean_abs_error": 0.292,
+      "max_abs_error": 2,
+      "grey_rgb": {
+        "0": [
+          0,
+          0,
+          0
+        ],
+        "16": [
+          16,
+          16,
+          16
+        ],
+        "64": [
+          64,
+          64,
+          64
+        ],
+        "128": [
+          128,
+          128,
+          128
+        ],
+        "192": [
+          192,
+          192,
+          192
+        ],
+        "255": [
+          255,
+          255,
+          255
+        ]
+      }
+    }
+  }
+}

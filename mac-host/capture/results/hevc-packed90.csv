@@ -1,0 +1,2 @@
+track,width,height,target_fps,target_bps,submitted,encoded,busy_skips,late_skips,vt_drops,fps,actual_mbps,mean_ms,p50_ms,p95_ms,p99_ms,keyframes
+0,5760,1080,90,150000000,898,898,1,1,0,89.80,78.76,9.224,9.064,11.667,13.948,5

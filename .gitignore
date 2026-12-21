@@ -1,0 +1,10 @@
+/build*/
+/dist/
+/sunshine/
+/moonlight-qt/
+/moonlight-common-c/
+.DS_Store
+*.user
+*.p8
+*.p12
+*.pfx

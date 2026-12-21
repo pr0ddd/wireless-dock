@@ -1,0 +1,9 @@
+screen_access=1 hardware_AV1_decode=1
+codec=AV1 llrc=0 hardware_encoder_verified=0 error=Hardware VTCompressionSessionCreate failed, OSStatus -12908
+codec=AV1 llrc=1 hardware_encoder_verified=0 error=Hardware VTCompressionSessionCreate failed, OSStatus -12902
+codec=HEVC llrc=0 hardware_encoder_verified=1
+codec=HEVC llrc=1 hardware_encoder_verified=0 error=VideoToolbox did not confirm hardware encoding, OSStatus -12900
+codec=H264 llrc=0 hardware_encoder_verified=1
+codec=H264 llrc=1 hardware_encoder_verified=0 error=VideoToolbox did not confirm hardware encoding, OSStatus -12900
+hevc_profiles=HEVC_Main_AutoLevel,HEVC_Main10_AutoLevel,HEVC_Main444_AutoLevel,HEVC_Main44410_AutoLevel,HEVC_Main42210_AutoLevel,HEVC_Monochrome_AutoLevel,HEVC_Monochrome10_AutoLevel,HEVC_MainStill_AutoLevel
+hevc_probe_444 input=444v status=0 output_status=0 hvcC_chroma_format_idc=3
