@@ -45,7 +45,10 @@ fails. The application preserves the existing record.
 
 - On macOS, the [Keychain](https://developer.apple.com/documentation/security/adding-a-password-to-the-keychain)
   service is `org.wirelessdock.identity.v1`. The account name is the argument
-  passed to `loadIdentity`.
+  passed to `loadIdentity`. The signed Mac host uses `host`. Development builds
+  use `host-development` and separate settings. The host checks for an existing
+  instance before requesting its identity. Reconnecting individual displays
+  does not read the Keychain again.
 - On Windows, [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
   protects the identity for the current user. The encrypted files are in
   the `identities` subdirectory of `QStandardPaths::AppLocalDataLocation`.

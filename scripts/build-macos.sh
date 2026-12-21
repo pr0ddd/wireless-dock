@@ -39,18 +39,22 @@ stage="$(mktemp -d "$PWD/build/deploy.XXXXXX")"
 echo "Package stage $stage"
 mkdir -p dist
 app="$stage/Wireless Dock Host.app"
+if ! $release; then app="$stage/Wireless Dock Host Dev.app"; fi
 # Do not leave a second selectable copy in Launch Services if deployment fails.
 trap 'if [[ -d "$app" ]]; then mv "$app" "$app.inactive"; fi' EXIT
 ditto build/dock/mac-host/WirelessDockHost.app "$app"
-plutil -replace CFBundleIdentifier -string local.wirelessdock.Host "$app/Contents/Info.plist"
 if $release; then
+    plutil -replace CFBundleIdentifier -string local.wirelessdock.Host "$app/Contents/Info.plist"
     plutil -replace CFBundleVersion -string "$WD_BUILD_NUMBER" "$app/Contents/Info.plist"
     version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
     mkdir -p dist/releases
     out="$PWD/dist/releases/WirelessDock-Host-$version-$WD_BUILD_NUMBER-arm64.dmg"
     if [[ -e "$out" ]]; then echo "Release already exists: $out" >&2; exit 1; fi
 else
-    out="$PWD/dist/WirelessDock-Host-arm64.dmg"
+    plutil -replace CFBundleName -string 'Wireless Dock Host Dev' "$app/Contents/Info.plist"
+    test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = local.wirelessdock.Host.Development
+    mkdir -p dist/development
+    out="$PWD/dist/development/WirelessDock-Host-Dev-arm64.dmg"
 fi
 plugins="$(qmake -query QT_INSTALL_PLUGINS)"
 extra=()
@@ -167,6 +171,11 @@ plutil -lint "$app/Contents/Info.plist"
     export QML_DISABLE_DISK_CACHE=1 DYLD_PRINT_LIBRARIES=1 QML_IMPORT_TRACE=1
     "$app/Contents/MacOS/WirelessDockHost" --check-panel
 ) > "$stage/panel.log" 2>&1 || { tail -40 "$stage/panel.log"; exit 1; }
+if $release; then
+    grep -Fq 'Host variant WirelessDockHost host' "$stage/panel.log"
+else
+    grep -Fq 'Host variant WirelessDockHostDev host-development' "$stage/panel.log"
+fi
 if grep -E '/(opt/homebrew|usr/local)/(Cellar|opt|lib|share/qt)/' "$stage/panel.log"; then
     echo 'Profile editor used a dependency outside the app.' >&2
     exit 1
@@ -188,10 +197,6 @@ if $release; then
 else
     mv "$image" "$out"
 fi
-if $release || [[ -d "dist/Wireless Dock Host.app" ]]; then
-    echo "The working application was left in place."
-    mv "$app" "$app.inactive"
-else
-    mv "$app" "dist/Wireless Dock Host.app"
-fi
+echo "The working application was left in place."
+mv "$app" "$app.inactive"
 echo "DMG $out"

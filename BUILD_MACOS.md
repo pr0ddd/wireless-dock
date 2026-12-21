@@ -49,10 +49,10 @@ Use `scripts/build-macos.sh --host-only` to build the host and run the
 display, capture, wire protocol, pairing and TLS tests. This skips the
 client executable and its tests. The host still uses the shared profile editor.
 
-The local build uses an ad hoc signature and writes
-`dist/WirelessDock-Host-arm64.dmg`. It also creates
-`dist/Wireless Dock Host.app` if that path is free. If an app is already
-there, use the new DMG to upgrade after ending the current session.
+The local build packages **Wireless Dock Host Dev** with an ad hoc signature
+in `dist/development/WirelessDock-Host-Dev-arm64.dmg`. This variant has its
+own bundle ID, preferences, pairing account and privacy permissions. Pair it
+separately on a test setup. It leaves the signed application in place.
 
 For a signed release, `scripts/build-macos.sh --release` requires
 `WD_TEAM_ID`, a new `WD_BUILD_NUMBER` and a matching Developer ID Application
@@ -97,17 +97,15 @@ save and reload a profile.
 
 ## Permissions and logs
 
-The packaged host uses `local.wirelessdock.Host`. The development bundle
-in the CMake build directory uses `local.wirelessdock.Host.Development`.
+The signed host uses `local.wirelessdock.Host`. The development bundle
+and its ad hoc disk image use `local.wirelessdock.Host.Development`.
 Run only one host at a time. A launch from Terminal may inherit permissions
 from the launching process, so check the installed app from Finder as well.
 
-After an ad hoc rebuild, macOS may still show permission for an older copy.
-If the host log reports `screen=0` despite an enabled toggle, open
-**System Settings > Privacy & Security > Screen & System Audio Recording**.
-Remove the stale entry from the screen recording list, add the current app
-with **+** and relaunch it when prompted. Grant **Accessibility** separately
-for remote input. If a reset is needed, follow Apple's instructions for
+Choose **Screen Recording…** in the host menu to request access. Select
+**Accessibility…** to enable brightness keys or remote input. These prompts
+require local confirmation. Granting Accessibility preserves **View only**.
+For a stale permission left over from an older ad hoc build, see Apple's guide to
 [resetting a specific service and bundle ID](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos)
 and approve the new request yourself.
 
@@ -116,8 +114,10 @@ and disconnect reasons to
 `~/Library/Application Support/WirelessDock/WirelessDockHost/host.log`.
 Preferences live in QSettings. The host keeps its [pairing identity](shared/pairing/README.md)
 in Keychain. A signing change may trigger a new Keychain prompt. Check that
-Wireless Dock Host is requesting its own local identity. Keep private keys
-and pairing PINs out of logs.
+the signed Wireless Dock Host is requesting its own local identity. To
+remember that choice for this app and item, select
+[Always Allow](https://support.apple.com/guide/mac-help/kychn002/mac)
+in the macOS prompt. Keep private keys and pairing PINs out of logs.
 
 Keep the same bundle identifier and Apple Developer team across releases.
 Never change the signature of a running host during a session.

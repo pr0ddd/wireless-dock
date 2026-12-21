@@ -11,6 +11,7 @@ with tarfile.open('dist/WirelessDock-source.tar.gz','w:gz') as archive:
         for fname in names.decode().split('\0'):
             path=p.Path(root)/fname
             if not path.is_file() or path.is_symlink(): continue
+            if root == '.' and fname == 'PROGRESS.md': continue
             if path.suffix.lower() in ('.p8', '.p12', '.pfx'): continue
             if root=='sunshine' and not (fname.startswith('src/') or fname in ('LICENSE','NOTICE')): continue
             if root=='moonlight-qt' and not (fname.startswith('app/dock/') or fname.startswith('app/streaming/video/ffmpeg_videosamples.') or fname=='LICENSE'): continue

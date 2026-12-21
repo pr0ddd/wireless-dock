@@ -19,6 +19,7 @@
 #include <QFile>
 #include <QDir>
 #include <QStandardPaths>
+#include <QLockFile>
 #include <unistd.h>
 #include <cstdio>
 using namespace wd;
@@ -133,20 +134,33 @@ int main(int argc,char** argv){
     QApplication app(argc,argv);
     app.setQuitOnLastWindowClosed(false);
     app.setOrganizationName("WirelessDock");
-    app.setApplicationName("WirelessDockHost");
+    const bool release = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.wirelessdock.Host"];
+    app.setApplicationName(release ? "WirelessDockHost" : "WirelessDockHostDev");
+    const QString identityAccount = release ? QStringLiteral("host") : QStringLiteral("host-development");
     bool test=app.arguments().value(1)=="--trial";
     const bool checkPanel=app.arguments().contains("--check-panel");
     try{
         if(!QSslSocket::setActiveBackend("openssl")) throw std::runtime_error("Qt TLS OpenSSL plugin unavailable");
         if(checkPanel){
             if(!QSslSocket::supportsSsl()) return 4;
+            qInfo().noquote()<<"Host variant"<<app.applicationName()<<identityAccount;
             ui::Panel editor(nullptr,true);
             editor.show();
             QTimer::singleShot(350,&app,&QCoreApplication::quit);
             return app.exec();
         }
         if(test) return trial(app,app.arguments());
-        Host host(false);
+        // Check for a second launch before requesting the Keychain item.
+        // Both variants use the same listening port and cannot run together.
+        const auto lockDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/WirelessDock";
+        if (!QDir().mkpath(lockDir)) throw std::runtime_error("Cannot create the host settings directory");
+        QLockFile running(lockDir + "/host.lock");
+        running.setStaleLockTime(0);
+        if (!running.tryLock()) {
+            if (running.error() == QLockFile::LockFailedError) return 0;
+            throw std::runtime_error("Cannot lock the host settings directory");
+        }
+        Host host(false, identityAccount);
         QSettings prefs;
         if(app.arguments().contains("--setup-brightness")){
             // Accessibility for the local brightness buttons does not imply
@@ -239,8 +253,10 @@ int main(int argc,char** argv){
             refreshAccess();
         };
         auto requestInput=[&]{
-            if(!input::Host::permitted() && !CGRequestPostEventAccess())
-                QDesktopServices::openUrl(QUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"));
+            if (!AXIsProcessTrusted()) {
+                NSDictionary* options = @{(__bridge NSString*)kAXTrustedCheckOptionPrompt: @YES};
+                AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+            }
             refreshAccess();
         };
         bool requested=false;
@@ -285,14 +301,10 @@ int main(int argc,char** argv){
         QObject::connect(&host,&Host::brightnessReadyChanged,&menu,[&](bool ready){
             trace(QString("Brightness keys active=%1").arg(ready));
         });
-        auto requestBrightnessAccess=[&]{
-            if(!AXIsProcessTrusted())
-                QDesktopServices::openUrl(QUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"));
-        };
         QObject::connect(keys,&QAction::triggered,[&](bool on){
             prefs.setValue("brightnessKeys",on);
             host.setBrightnessKeys(on && AXIsProcessTrusted());
-            if(on) requestBrightnessAccess();
+            if(on) requestInput();
         });
         QTimer accessChanges;
         bool axGranted=AXIsProcessTrusted();
@@ -373,7 +385,7 @@ int main(int argc,char** argv){
                 if(!capture::screen_access()){
                     requested=true;
                     requestScreen();
-                }
+                }else if(app.arguments().contains("--setup-brightness")) requestInput();
             });
         }
         if(app.arguments().contains("--check-host")){
