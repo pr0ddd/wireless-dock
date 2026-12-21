@@ -1,51 +1,62 @@
-# Испытания на M4 Pro и RTX 4090
+# Benchmarks on the M4 Pro and RTX 4090
 
-## Сравнение четырёх битрейтов на трёх LG
+## Four bitrate profiles on three LG monitors
 
-В тесте 21 декабря 2026 года работал обычный хост Mac. Виртуальные экраны
-144/240/144 Гц, справа портретный монитор с поворотом на клиенте. Центр передавался
-в HEVC 4:4:4, боковые в HEVC 4:2:0, на всех отрисовка 1×. В течение 90 секунд
-Windows-клиент менял целевой битрейт в том же сеансе. На трёх рабочих столах
-одновременно двигались текст и цветная текстура. Эта серия измеряла скорость
-вывода и объём видео, [сравнение с исходными пикселями](text/README.md)
-получено в отдельных синтетических прогонах.
+On December 21, 2026, the standard Mac host drove three virtual displays at
+144/240/144 Hz. The right display was in portrait orientation, with rotation
+handled by the client. The center stream used HEVC 4:4:4 and both side streams
+used HEVC 4:2:0. All three displays rendered at 1×.
 
-| Цели, Мбит/с | Получено видео, Мбит/с | Средний FPS слева / центр / справа | Худшая секунда центра, FPS |
+During a single 90-second session, the Windows client changed the target
+bitrates while text and a colorful texture moved across all three desktops.
+This trial measured presentation rates and video traffic. Separate synthetic
+runs [compared decoded pixels with the source](text/README.md).
+
+| Target Mbps, left / center / right | Total video received, Mbps | Mean FPS, left / center / right | Lowest one-second FPS, center |
 |---|---:|---|---:|
-| 75 / 150 / 75 | 299,74 | 120,6 / 120,2 / 120,6 | 117,9 |
-| 60 / 120 / 60 | 239,75 | 120,2 / 119,9 / 120,3 | 117,0 |
-| 45 / 90 / 45 | 179,63 | 120,4 / 119,1 / 120,4 | 103,0 |
-| 30 / 60 / 30 | 120,13 | 120,0 / 119,9 / 119,7 | 115,9 |
+| 75 / 150 / 75 | 299.74 | 120.6 / 120.2 / 120.6 | 117.9 |
+| 60 / 120 / 60 | 239.75 | 120.2 / 119.9 / 120.3 | 117.0 |
+| 45 / 90 / 45 | 179.63 | 120.4 / 119.1 / 120.4 | 103.0 |
+| 30 / 60 / 30 | 120.13 | 120.0 / 119.9 / 119.7 | 115.9 |
 
-**45/90/45** уменьшил видеотрафик на 40% относительно 75/150/75. Один из
-интервалов по центру просел до 103 FPS. За эту секунду хост сообщил 119
-закодированных кадров/с, клиент получил и вывел 103 кадра. Запросов нового IDR
-и пропусков клиента не было. Связь этой просадки с битрейтом не установлена.
-Средние значения FPS при разных битрейтах близки. При интенсивном движении
-центральный экран давал около 200 захватов в секунду, до кодирования доходило
-около 120. Хост при занятости VideoToolbox заменяет ожидающий кадр более свежим.
-Счётчик hostDrops объединяет эти замены с пропусками энкодера и отправки.
-В реальном интерфейсе частота обновлений снижается при отсутствии движения.
+**45/90/45** cut video traffic by 40% compared with 75/150/75. The center
+display dipped to 103 FPS for one interval. During that second the host
+reported encoding 119 frames per second, and the client received and presented
+103 frames. The client reported no drops or requests for a new IDR frame.
+The data does not establish whether the bitrate change caused the dip.
 
-На сравнение идут 16 секунд на вариант. Предварительные 10 секунд и первые
-две секунды каждого из восьми блоков исключены. Боковая цель по блокам равна
-75, 45, 30, 60, 45, 75, 60, 30 Мбит/с, центральная вдвое выше. В зачётных
-интервалах клиент вывел 23 056 из 23 056 полученных кадров. За полные 90 секунд
-выведен 32 431 из 32 439, восемь замен пришлись на первую секунду. За это время
-тайм-аутов не наблюдали. Прикладной RTT в зачётных интервалах не превысил 1,4 мс.
-Накладные расходы сети и звук в Мбит/с не включены. Время вызова Present не
-измеряет момент появления картинки на матрице. Устойчивость на протяжении всего
-дня и исходная причина предыдущих тайм-аутов остаются непроверенными.
+Mean frame rates were similar across profiles. During heavy motion, the host
+captured about 200 frames per second on the center display and encoded about
+120. When VideoToolbox is busy, the host replaces the pending frame with a
+newer one. The `hostDrops` counter includes these replacements and frames
+dropped during encoding or transmission. In normal desktop use, the update
+rate falls when the image is still.
 
-[Интервалы](rate-study.csv) получены из полного прогона. Первую попытку с
-закрытым через 25 секунд тестовым окном исключили. Для повтора с сохранёнными
-целями 75/150/75 на трёх экранах запустите клиент с
-`--connect --rate-study`. Через 10 секунд начнётся первая серия. В это время
-на Mac запустите тест прокрутки в рабочих виртуальных экранах. Двойной клик
-закрывает узор досрочно. Ключ теста не сохраняет временные значения в профиле.
-После замера, по истечении 115 секунд или при применении пользовательских
-настроек клиент возвращается к сохранённым значениям. Выход из приложения
-прекращает тест. Следующее подключение использует сохранённый профиль.
+The comparison uses 16 seconds per profile. It excludes the first 10 seconds
+and the first two seconds of each of eight blocks. The side displays used
+75, 45, 30, 60, 45, 75, 60 and 30 Mbps in that order. The center target was
+twice the side target. The client presented all 23,056 frames it received
+during the measured intervals. Over the full 90 seconds it presented 32,431
+of 32,439 received frames. All eight replacements occurred in the first
+second. There were no timeouts during the run. Application round-trip time
+(RTT) stayed at or below 1.4 ms during the measured intervals.
+
+The bitrate figures exclude network overhead and audio. The timing of the
+`Present` call does not tell us when the image became visible on the panel.
+All-day stability and the cause of earlier timeouts remain unverified.
+
+The [interval data](rate-study.csv) comes from the complete run. The first
+attempt was excluded because the test window closed after 25 seconds.
+
+To repeat the study, save targets of 75/150/75 Mbps for the three displays,
+then launch the client with `--connect --rate-study`. The first block starts
+after 10 seconds. During that countdown, start the scrolling test on the
+active virtual displays on the Mac. Double-click the pattern to close it early.
+
+The test flag leaves the saved profile intact. The client restores the saved
+values when measurement ends, after 115 seconds, or when the user applies
+settings. Exiting the app stops the test. The next connection uses the saved
+profile.
 
 ```sh
 xcrun clang++ -std=c++17 -O2 -fobjc-arc -framework AppKit -framework QuartzCore \
@@ -55,102 +66,116 @@ build/rate-scene 96
 python3 benchmarks/rate-study.py build/rate-study.jsonl build/rate-study.csv
 ```
 
-Для последней команды скопируйте отчёт из
-`%LOCALAPPDATA%\WirelessDock\WirelessDockClient\rate-study.jsonl` на Mac.
-Отчёт содержит численные показатели и параметры потоков. Изображения и звук
-не записываются. Запускайте следующую серию после сохранения предыдущего отчёта.
+Before running the last command, copy the report from
+`%LOCALAPPDATA%\WirelessDock\WirelessDockClient\rate-study.jsonl` to the Mac.
+The report contains numeric measurements and stream settings. The test records
+no images or audio. Save the previous report before starting another run.
 
-## Предыдущие испытания
+## Earlier trials
 
-Данные 21 декабря 2026 года. [Счётчики](totals.csv) собраны по завершении
-сеанса, [интервалы](intervals.csv) отражают доступные измерения за отрезки
-около секунды. Время подготовки дисплеев, запуска SCK и декодеров не синхронно.
-Первый интервал может включать кадры с других временных границ. Поэтому итог,
-поделённый на номинальные секунды, служит только приблизительной оценкой.
+These trials also ran on December 21, 2026. The [counters](totals.csv) are
+session totals. The [intervals](intervals.csv) contain available measurements
+for periods of about one second. Display setup, ScreenCaptureKit (SCK) startup
+and decoder startup happen at different times. The first interval may count
+frames from a slightly different time window. Dividing a total by the nominal
+duration therefore gives only an approximate rate.
 
-| Проба | Условия | Левый / центр / правый |
+| Trial | Setup | Left / center / right |
 |---|---|---|
-| two | 2 активных виртуальных дисплея, Mac → localhost, 4 с | 247 / 253 декодировано |
-| three | 3 активных виртуальных дисплея, Mac → localhost, 5 с | 273 / 252 / 261 декодировано |
-| win3 | BetterDisplay 60 Гц → ПК без окон, 7 с | 432 / 408 / 414 декодировано |
-| screens | BetterDisplay 60 Гц → три LG, 8 с | 487 / 453 / 462 передано на вывод |
-| native90 | CGVirtualDisplay 90 Гц, автоматические позиции, ПК без окон, 6 с | 499 / 491 / 477 декодировано |
-| native120 | CGVirtualDisplay 120 Гц, автоматические позиции, ПК без окон, 6 с | 601 / 484 / 413 декодировано |
-| placement | Горизонтальные экраны 90 Гц, ПК без окон, 4 с | 341 / 350 / 277 декодировано |
-| layout | Три горизонтальных 90 Гц → три LG, 9 с | 768 / 756 / 666 передано на вывод |
-| portrait | MacBook основной, справа 1080×1920, поворот GPU на 90°, три LG, 5 с | 415 / 421 / 412 передано на вывод |
-| reconnect | Повторное подключение тем же сертификатом после 1,2 с | Две серии, обе проверены без второго PIN |
-| desk-hd444 | Центр 4:4:4, HiDPI 2×, боковые 4:2:0, три LG, 7 с | 437 / 461 / 347 передано на вывод |
-| desk-one444 | Центр 4:4:4, отрисовка 1×, боковые 4:2:0, три LG, 7 с | 548 / 542 / 507 передано на вывод |
+| two | 2 active virtual displays, Mac → localhost, 4 s | 247 / 253 decoded |
+| three | 3 active virtual displays, Mac → localhost, 5 s | 273 / 252 / 261 decoded |
+| win3 | BetterDisplay at 60 Hz → headless Windows client, 7 s | 432 / 408 / 414 decoded |
+| screens | BetterDisplay at 60 Hz → three LG monitors, 8 s | 487 / 453 / 462 submitted for presentation |
+| native90 | CGVirtualDisplay at 90 Hz, automatic placement, headless Windows client, 6 s | 499 / 491 / 477 decoded |
+| native120 | CGVirtualDisplay at 120 Hz, automatic placement, headless Windows client, 6 s | 601 / 484 / 413 decoded |
+| placement | Landscape displays at 90 Hz, headless Windows client, 4 s | 341 / 350 / 277 decoded |
+| layout | Three landscape displays at 90 Hz → three LG monitors, 9 s | 768 / 756 / 666 submitted for presentation |
+| portrait | MacBook as primary, right display at 1080×1920, 90° GPU rotation, three LG monitors, 5 s | 415 / 421 / 412 submitted for presentation |
+| reconnect | Reconnected with the same certificate after 1.2 s | Both runs verified without a second PIN |
+| desk-hd444 | Center 4:4:4 at 2× HiDPI, sides 4:2:0, three LG monitors, 7 s | 437 / 461 / 347 submitted for presentation |
+| desk-one444 | Center 4:4:4 at 1×, sides 4:2:0, three LG monitors, 7 s | 548 / 542 / 507 submitted for presentation |
 
-В последних двух пробах все экраны запрашивали 90 Гц, справа был портретный
-экран. Цели битрейта 75/150/75 Мбит/с. Три окна показывали однотонные карточки
-с движущимися полосами. Цель битрейта не означает постоянный расход сети.
-На Mac проверены коэффициенты отрисовки 1/2/1 и 1/1/1. На ПК в обеих пробах
-проверены аппаратные поверхности NV12 / VUYX / NV12. Последние три интервала
-в режиме 1× дали 81, 82 и 83 кадра/с по центру. В одной из секунд с HiDPI
-боковые экраны просели до 15 и 14 кадров/с. Семь секунд на режим недостаточны,
-чтобы установить причину просадки или гарантировать частоту под нагрузкой.
-Для [сравнения качества текста](text/README.md) использовалась отдельная
-синтетическая последовательность при 45 Мбит/с.
+In the last two trials, all three displays requested 90 Hz. The right display
+was in portrait orientation. Bitrate targets were 75/150/75 Mbps. Three windows
+showed solid colors with moving stripes. Actual network usage varies with the
+content even when the target bitrate stays fixed.
 
-Для повтора сначала завершите обычный сеанс. Подставьте имя своего SSH-профиля
-для Windows с подготовленной тестовой сборкой.
+We verified render scales of 1/2/1 and 1/1/1 on the Mac and hardware surfaces
+of NV12 / VUYX / NV12 on the PC in both trials. The center screen delivered
+81, 82 and 83 FPS in the last three intervals at 1×. During one second with
+HiDPI enabled, the side displays dropped to 15 and 14 FPS. Seven seconds per
+mode is too short to identify the cause or establish sustained performance
+under load. The [text quality comparison](text/README.md) used a separate
+synthetic sequence at 45 Mbps.
+
+To repeat these trials, end the regular session first. Replace `YOUR_PC` with
+the SSH profile for the Windows machine where you installed the test build.
 
 ```sh
 python3 scripts/trial.py --layout --ssh YOUR_PC --screens --portrait --desk-rate --duration 7 --444 --hidpi
 python3 scripts/trial.py --layout --ssh YOUR_PC --screens --portrait --desk-rate --duration 7 --444
 ```
 
-Все серии используют реальные независимые дисплеи с движущимися тестовыми окнами.
-Трафик между компьютерами идёт напрямую по LAN. Для автоматических проб SSH
-применяется только для запуска клиента и передачи тестового PIN через программный
-канал. Ключи этих проб одноразовые. Получены стереосэмплы системного звука,
-в испытаниях вывод звука на колонки не включён. Содержимое рабочего стола и
-аудиозаписи не сохраняются. Проверка без окон дополнительно сверяет различие
-выборок яркости декодированных потоков. Поэтому её нельзя использовать как
-тест уникальности для трёх одинаковых обоев.
+All trials used independent displays with moving test windows. Traffic flowed
+directly between the computers over the LAN. Automated trials used SSH only
+to launch the client and pass the test PIN programmatically. Each trial used
+one-time keys. The client received stereo system audio samples. Speaker output
+was disabled during testing. The tests saved no desktop content or audio
+recordings.
 
-В пробе portrait в последних трёх интервалах на вывод ушло 83–85 FPS на экран.
-В начале зафиксированы пропуски, в том числе 21 на левом экране. Проба не
-устанавливает устойчивый предел на других нагрузках. DXGI Present фиксирует
-передачу поверхности на вывод, физическую развёртку и задержку от ввода до
-свечения пикселя не измеряли. Время декодирования в интерфейсе — длительность
-вызова до получения поверхности, без ожидания завершения всей очереди GPU.
-RTT — время ответа приложения. Четыре ICMP-пакета до ПК дали 0,824–1,076 мс,
-среднее 0,998 мс. Это другая метрика. Ретрансляции TCP и потери пакетов
-в этих испытаниях не измерялись. Вкладка статистики помечает пропуски данных
-прочерком. Нулевое число кадров вывода при headless ожидаемо.
+The headless check also compares luma samples from the decoded streams to
+verify that they differ. It cannot distinguish three desktops showing the
+same wallpaper.
 
-[Отдельные тесты VideoToolbox](../mac-host/capture/README.md) сравнивают
-три кодировщика и один со склеенными тестовыми буферами. Они не включают LAN.
-Аппаратное кодирование AV1 не открылось на M4 Pro. [Тест цвета](../mac-host/capture/results/color-checks.json)
-сравнивает 32 синтетических плашки и параметры потока. Метрики не являются
-колориметрическим замером панели. На Mac обнаружен профиль Color LCD, в Windows
-у проверенных Generic PnP не найден назначенный индивидуальный ICC.
-Профили устройств не изменялись. Хост согласует sRGB, ограниченный диапазон
-YUV и матрицу BT.709, клиент преобразует в полноуровневый sRGB средствами D3D11.
+In the last three intervals of the `portrait` trial, each screen submitted
+83–85 FPS for presentation. There were drops at startup, including 21 on the
+left display. The trial does not establish a sustained limit for other
+workloads. DXGI `Present` records submission of a surface for presentation.
+We did not measure physical scanout or input-to-photon latency. The UI reports
+decode time from the start of the call until it returns a surface, without
+waiting for the entire GPU queue to finish.
 
-## Повторение
+RTT measures application response time. A separate check with four ICMP
+packets to the PC measured 0.824–1.076 ms, averaging 0.998 ms. These trials
+did not measure TCP retransmissions or packet loss. The statistics tab shows
+a dash for missing measurements. A headless run normally reports zero frames
+presented.
 
-Закройте обычный сеанс. Сначала соберите обе стороны. Для теста Windows-клиент
-должен находиться в C:\dev\WirelessDock\build, окружение в deps, а сценарий
-interactive-trial.ps1 в src\scripts. Передайте действительный SSH-профиль
-с доступом к собственной машине. Удалённый экран должен быть разблокирован.
+[Separate VideoToolbox benchmarks](../mac-host/capture/README.md) compare
+three encoders with a single encoder using combined test buffers. They exclude
+the LAN. The M4 Pro could not start a hardware AV1 encoder. The
+[color test](../mac-host/capture/results/color-checks.json) compares 32
+synthetic patches and checks stream parameters. It does not measure the
+panel's colorimetric performance. The Mac used the Color LCD profile. On
+Windows, no individual ICC profile was assigned to the Generic PnP monitors
+we checked. Device profiles were left unchanged. The host negotiates sRGB,
+limited-range YUV and a BT.709 matrix. The client uses D3D11 to convert to
+full-range sRGB.
+
+## Reproducing the trials
+
+End the regular session and build both sides. On Windows, put the client in
+`C:\dev\WirelessDock\build`, its dependencies in `deps` and
+`interactive-trial.ps1` in `src\scripts`. Supply a valid SSH profile for
+your own machine. The remote desktop must be unlocked.
 
 ```sh
 python3 scripts/trial.py --layout --portrait --tracks 3 --fps 90 --duration 5 --ssh YOUR_PC --screens
 ```
 
-Команда временно создаёт три дисплея, показывает тестовые плашки на стороне
-Mac и три окна на Windows. Ввод не захватывается. Esc завершает пробу раньше.
-Для запуска интерактивного клиента сценарий регистрирует задание только
-для текущего пользователя и удаляет его в finally. Без --screens клиент
-проверяет кадры без отображения. Без --ssh декодирование выполняется на Mac.
-Без --layout или --native нужны уже работающие три виртуальных экрана
-BetterDisplay. Опция --desktop передаёт их действительное содержимое.
-Для сравнения запусков из этой рабочей копии используется scripts/collect-trials.py
-с журналами в build. Сырые журналы не входят в переносимый архив.
+This command temporarily creates three displays, shows test patterns on the
+Mac and opens three windows on Windows. The trial does not capture input.
+Press Esc to end it early. To launch the interactive client, the script
+registers a scheduled task for the current user only and removes it in
+`finally`.
+
+Without `--screens`, the client checks frames without displaying them.
+Without `--ssh`, decoding runs on the Mac. If you omit both `--layout` and
+`--native`, three BetterDisplay virtual screens must already be active.
+The `--desktop` option streams their actual contents.
+
+To compare runs from this working copy, use `scripts/collect-trials.py`
+with logs in `build`. The portable archive excludes raw logs.
 
 ## Check the active capture routes
 

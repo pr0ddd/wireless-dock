@@ -238,6 +238,13 @@ void clientEvents() {
         CHECK(decoded.has_value());
         events.push_back(*decoded);
     }, [&](Action action) { actions.push_back(action); });
+    a.setCursor(Qt::BlankCursor);
+    b.setCursor(Qt::BlankCursor);
+    client.setScreens({{&a, left, left.size()}, {&b, center, center.size()}});
+    client.setLocalCursor(false);
+    CHECK(a.cursor().shape() == Qt::BlankCursor && b.cursor().shape() == Qt::BlankCursor);
+    client.setScreens({{&a, left.translated(204, 1080), left.size()}, {&b, center, center.size()}});
+    CHECK(a.cursor().shape() == Qt::BlankCursor && b.cursor().shape() == Qt::BlankCursor);
     client.setScreens({{&a, left, left.size()}, {&b, center, center.size()}});
     client.onFocusLost([&] { lost = true; });
     CHECK(!client.setHotkey(Action::Settings, QKeySequence::fromString("Ctrl+Alt+F12")));

@@ -1,82 +1,128 @@
-# Сборка Wireless Dock Host на macOS
+# Build Wireless Dock Host on macOS
 
-Проверенная среда — Apple M4 Pro arm64, macOS 27.2.1, SDK macOS 27.3,
-Apple Clang 21, Homebrew Qt 6.11.1, OpenSSL 3, FFmpeg 8 и CMake.
-Нужны Qt Widgets, Network, Multimedia, Quick Controls, QML, Expat,
-libavcodec, libavutil, libswscale, Python 3.9+ и Apple frameworks. Homebrew
-OpenSSL 3 выбирается явно для совместимости с Qt TLS.
+Run the commands below from the `wireless-dock` directory. For a local
+build, use `scripts/build-macos.sh`. For a Developer ID build, follow the
+[macOS release guide](docs/mac-releases.md) after preparing the source tree.
 
-Работайте из каталога wireless-dock. После нового Git checkout верхнего проекта
-сначала восстановите три вложенных репозитория. Архив исходников из dist уже
-содержит нужный код и git-подмодули, шаг восстановления ему не нужен.
+## Prerequisites
+
+The host has been built on an Apple M4 Pro (arm64) running macOS 27.2.1
+with the macOS 27.3 SDK, Apple Clang 21, Homebrew Qt 6.11.1, OpenSSL 3
+and FFmpeg 8.
+
+- Install Xcode with the macOS SDK and a compiler that supports C++20 and
+  Objective-C++. The host uses Apple frameworks including ScreenCaptureKit,
+  CoreGraphics and VideoToolbox.
+- Use CMake 3.24 or later, Python 3.9 or later and Homebrew.
+- Qt 6.5 or later must include Core, Gui, Widgets, Network, Multimedia, QML,
+  Quick and Quick Controls 2. Use `qmake`, `qmlimportscanner` and
+  `macdeployqt` from the same Qt installation.
+- Provide Expat, OpenSSL 3 and the FFmpeg development libraries `libavcodec`,
+  `libavutil` and `libswscale`. The build explicitly selects Homebrew's
+  `openssl@3` to match the Qt TLS plugin.
+
+## Prepare the source tree
+
+After a fresh checkout of the top-level Git repository, restore the three
+nested forks and verify their commits against the bundled revisions.
+Restoration downloads upstream history and initializes the submodules.
+It leaves existing worktrees untouched.
 
 ```sh
 python3 scripts/forks.py restore
 python3 scripts/forks.py verify
 ```
 
-Сборка из архива или подготовленного дерева
+If you unpacked the source archive from `dist`, skip both commands.
+The archive already contains the required source files and submodules.
+
+## Build, test and package
+
+For a local app and disk image, run the packaging script. It configures
+CMake, builds the project and runs CTest before packaging the host.
+
+```sh
+scripts/build-macos.sh
+```
+
+Use `scripts/build-macos.sh --host-only` to build the host and run the
+display, capture, wire protocol, pairing and TLS tests. This skips the
+client executable and its tests. The host still uses the shared profile editor.
+
+The local build uses an ad hoc signature and writes
+`dist/WirelessDock-Host-arm64.dmg`. It also creates
+`dist/Wireless Dock Host.app` if that path is free. If an app is already
+there, use the new DMG to upgrade after ending the current session.
+
+For a signed release, `scripts/build-macos.sh --release` requires
+`WD_TEAM_ID`, a new `WD_BUILD_NUMBER` and a matching Developer ID Application
+identity. It writes a versioned DMG under `dist/releases` and leaves the
+working app in place. Signing and notarization are separate steps. See
+[macOS releases](docs/mac-releases.md) for the signing, submission and
+verification commands.
+
+To build and test without creating a disk image, run CMake directly.
 
 ```sh
 cmake -S . -B build/dock -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
   -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DCMAKE_BUILD_TYPE=Release -DWD_RENDER_TESTS=ON
 cmake --build build/dock --parallel 6
 ctest --test-dir build/dock --output-on-failure
-scripts/build-macos.sh
 ```
 
-Последний шаг запускает проверки, собирает переносимое приложение с нужными
-плагинами Cocoa и OpenSSL, проверяет пути библиотек, локальную подпись и DMG.
-Опция `--host-only` пропускает клиентские цели. Существующее рабочее приложение
-в dist не заменяется автоматически. Образ создаётся в dist/WirelessDock-Host-arm64.dmg.
-Для локальной разработки используется подпись ad hoc. Для постоянной подписи
-Developer ID и нотарификации см. [сборку релиза](docs/mac-releases.md). Архив клиента Windows
-собирается на самом ПК. Сведения о независимой сборке обычного Sunshine находятся
-в [отчёте](docs/upstream-sunshine.md).
+Build the [Windows client package](BUILD_WINDOWS.md) on Windows.
+The [upstream Sunshine build report](docs/upstream-sunshine.md) covers
+a separate build of the original Sunshine target.
 
-## Редактор профиля Windows в пакете Mac
+## How the Mac app packages the Windows profile editor
 
-Упаковка требует `qmlimportscanner` и `macdeployqt` из того же комплекта Qt,
-что и `qmake`. В приложение встраиваются `Main.qml` и `ScreenMap.qml` через QRC.
-Скрипт находит зависимости по исходникам в `windows-client/ui`, переносит
-используемые модули Qt Quick, Controls Basic, Layouts и Window в
-`Contents/Resources/qml`, а их нативные плагины — в `Contents/PlugIns/quick`.
-Включены Qt Network, TLS с OpenSSL и плагин Darwin для Qt Multimedia.
+Qt embeds `Main.qml` and `ScreenMap.qml` as resources through
+[`wd_ui.qrc`](windows-client/ui/wd_ui.qrc). The packaging script scans
+`windows-client/ui` for QML imports. It copies the required Qt Quick,
+Controls Basic, Layouts and Window modules to `Contents/Resources/qml`
+and their native plugins to `Contents/PlugIns/quick`. The bundle also
+includes the Cocoa platform plugin, Qt Network, the OpenSSL TLS backend
+and the Darwin plugin for Qt Multimedia.
 
-Перед созданием DMG скрипт проверяет ссылки на библиотеки и локальную
-подпись, затем запускает редактор из собранного пакета в режиме
-`--check-panel` без запуска сервера. Используются offscreen и программная
-отрисовка тестового окна. Видеокодирование при этом не включается.
-В журнале `build/deploy.*.panel.log` можно проверить, откуда загрузились
-QML и библиотеки. Если приложение загрузило зависимости из Homebrew,
-сборка образа прерывается. Такой тест не заменяет запуск из Finder на
-другом Mac и проверку сохранения профиля при активном подключении к ПК.
+Before creating the DMG, the script checks library paths and signatures,
+then runs `--check-panel` in the signed app. This test opens the editor
+offscreen with software rendering. It starts neither the streaming server
+nor the video encoder. The log in `build/deploy.*.panel.log` shows where
+Qt loaded QML modules and libraries. Packaging stops if the log shows
+dependencies loading from Homebrew.
 
-## Разрешения
+To verify a release on another Mac, launch it from Finder and use the menu
+bar to open the editor. With a paired PC connected, confirm that you can
+save and reload a profile.
 
-Приложение из dist имеет идентификатор local.wirelessdock.Host. Внутренний
-тестовый bundle получает суффикс .Development. Не запускайте несколько копий
-хоста одновременно. Запуск из терминала может использовать разрешения запускающей
-программы. Проверяйте отдельно запуск через Finder и меню хоста.
+## Permissions and logs
 
-При изменении ad hoc подписи система может сохранить переключатель для старой
-версии. Если журнал сообщает `screen=0`, а переключатель включён, удалите
-устаревшую запись приложения из верхнего списка записи экрана. Добавьте
-актуальное приложение через «+», согласитесь на перезапуск. Для ввода отдельно
-добавьте его в «Универсальный доступ». Удалять все разрешения macOS не нужно.
-Документация Apple описывает [точечный сброс по службе и bundle ID](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos).
-После сброса подтвердите новый запрос сами. При запросе Связки ключей
-проверьте имя Wireless Dock Host и назначение собственной локальной идентичности.
-Ключи и PIN не следует копировать в логи.
+The packaged host uses `local.wirelessdock.Host`. The development bundle
+in the CMake build directory uses `local.wirelessdock.Host.Development`.
+Run only one host at a time. A launch from Terminal may inherit permissions
+from the launching process, so check the installed app from Finder as well.
 
-Файл состояния находится в `~/Library/Application Support/WirelessDock/WirelessDockHost/host.log`.
-В нём есть времена UTC, разрешения, адрес подключённого ПК и причины остановки.
-Настройки QSettings и ключи Keychain хранятся отдельно. Переустановка поверх
-другой локальной подписи иногда требует повторного подтверждения в Keychain.
-Дальнейшие выпуски следует подписывать постоянной доверенной идентичностью.
-Не меняйте подпись используемого bundle во время сеанса.
+After an ad hoc rebuild, macOS may still show permission for an older copy.
+If the host log reports `screen=0` despite an enabled toggle, open
+**System Settings > Privacy & Security > Screen & System Audio Recording**.
+Remove the stale entry from the screen recording list, add the current app
+with **+** and relaunch it when prompted. Grant **Accessibility** separately
+for remote input. If a reset is needed, follow Apple's instructions for
+[resetting a specific service and bundle ID](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos)
+and approve the new request yourself.
 
-## Контрольные запуски
+The host writes UTC timestamps, permission status, the connected PC's address
+and disconnect reasons to
+`~/Library/Application Support/WirelessDock/WirelessDockHost/host.log`.
+Preferences live in QSettings. The host keeps its [pairing identity](shared/pairing/README.md)
+in Keychain. A signing change may trigger a new Keychain prompt. Check that
+Wireless Dock Host is requesting its own local identity. Keep private keys
+and pairing PINs out of logs.
+
+Keep the same bundle identifier and Apple Developer team across releases.
+Never change the signature of a running host during a session.
+
+## Diagnostic commands
 
 ```sh
 build/dock/mac-host/displays/wd-display-probe
@@ -84,5 +130,6 @@ build/dock/mac-host/capture/wd-capture-probe
 python3 scripts/trial.py --help
 ```
 
-Стандартные пробы не создают экранов. Полные испытания выполняйте только
-после завершения обычного сеанса. Примеры и условия — в benchmarks/README.md.
+The default probes do not create displays. End any active session before
+running full streaming trials. See the [benchmark guide](benchmarks/README.md)
+for examples and test conditions.

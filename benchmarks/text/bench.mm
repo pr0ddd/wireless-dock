@@ -442,13 +442,13 @@ void panel(const fs::path& path, const std::array<Canvas,3>& frames, int scale) 
     int sampleHeight = scale == 1 ? tileHeight : (76+38+50)*scale;
     Canvas chart(2*pad+2*gap+tileWidth*3,top+sampleHeight+pad);
     chart.rect(0,0,chart.w,chart.h,0xe9edf2);
-    chart.label(pad,49,@"Чёткость цветного текста",30,0x141923,CFSTR("HelveticaNeue-Bold"));
-    NSString* subtitle = scale == 1 ? @"Кадр 4 из 4   ·   Фрагменты 1∶1"
-                                      : @"Кадр 4 из 4   ·   Фрагменты ×4 без сглаживания";
+    chart.label(pad,49,@"Color text clarity",30,0x141923,CFSTR("HelveticaNeue-Bold"));
+    NSString* subtitle = scale == 1 ? @"Frame 4 of 4   ·   Actual pixels"
+                                      : @"Frame 4 of 4   ·   4× nearest-neighbor enlargement";
     chart.label(pad,82,subtitle,17,0x42546a,CFSTR("HelveticaNeue"));
-    chart.label(chart.w-419,49,@"HEVC  /  1920 × 1080  /  45 Мбит/с",18,0x42546a);
+    chart.label(chart.w-419,49,@"HEVC  /  1920 × 1080  /  45 Mbps",18,0x42546a);
     chart.rect(pad,101,chart.w-2*pad,1,0xc0c9d5);
-    NSString* labels[] = {@"Исходный текст", @"HEVC  4∶2∶0", @"HEVC  4∶4∶4"};
+    NSString* labels[] = {@"Source", @"HEVC  4∶2∶0", @"HEVC  4∶4∶4"};
     for (int n = 0; n < 3; ++n)
         chart.label(pad+(tileWidth+gap)*n,135,labels[n],19,0x141923,CFSTR("HelveticaNeue-Bold"));
     CGContextFlush(chart.context);

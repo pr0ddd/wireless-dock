@@ -189,7 +189,11 @@ struct Client::Impl : QObject, QAbstractNativeEventFilter {
 
     void updateCursors() {
         for (const auto &v : views) {
-            if (v.window) v.window->setCursor(enabled && (!local || relative || rotated) ? Qt::BlankCursor : Qt::ArrowCursor);
+            if (!v.window) continue;
+            // View-only sessions own their cursor. Rebinding after a lid
+            // change must not replace the renderer's blank cursor with an arrow.
+            if (!enabled) v.window->setCursor(v.original);
+            else v.window->setCursor(!local || relative || rotated ? Qt::BlankCursor : Qt::ArrowCursor);
         }
     }
 

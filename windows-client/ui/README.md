@@ -37,7 +37,7 @@ script passes this directory to windeployqt.
 - `draft()`, `dirty()` and `draftValidation()` describe pending edits.
   `settings()` and `validation()` describe the last applied profile.
 - `setRates(target, fps, mbps)` accepts -1 for all enabled external displays
-  or a single role index 0–2. Zero keeps that field unchanged. The method
+  or a single index in the current monitor list. Zero keeps that field unchanged. The method
   converts Mbps to bits per second and updates the draft once.
   `setFormat(target, key, value)` accepts only yuv444 and hidpi.
 - `apply()` saves a local profile or submits a remote draft. Remote submission

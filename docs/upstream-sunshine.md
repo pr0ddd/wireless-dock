@@ -1,28 +1,33 @@
-# Проверка сборки Sunshine на macOS
+# Building upstream Sunshine on macOS
 
-21 декабря 2026 на macOS 27.2.1 arm64 с SDK 27.3, Apple Clang 21 и
-CMake 4.3 собраны штатная цель `sunshine` в Release и её Web UI.
-В сборке отключены трей, документация и тесты upstream.
-Основой служит [Sunshine 2ad5224a](https://github.com/LizardByte/Sunshine/commit/2ad5224a79f5c89a9ca064d0c4a75efe81474338).
-В локальном форке на момент проверки добавлен только `src/dock/pairing/server.cpp`.
-Штатная цель его не компилирует, что проверено по `link.txt`.
-При повторной конфигурации из каталога `sunshine` в метаданные попал локальный
-коммит `4d771c0d`. При вызове из родительского каталога CMake берёт номер
-коммита родительского репозитория.
+On December 21, 2026, the upstream `sunshine` Release target and web UI
+built successfully on arm64 macOS 27.2.1 using SDK 27.3, Apple Clang 21 and
+CMake 4.3. The build disabled the tray, upstream documentation and tests.
 
-Результат проверки лежит в `build/orig-sun/Sunshine.app`. Для этого
-тестового пакета сохранены штатные идентификатор и пути поиска настроек
-Sunshine. Для проверки командной строки использовался изолированный `HOME`.
-Приложение не устанавливалось, сервер, проверка захвата и игровая сессия
-не запускались. Не использовать этот пакет как Wireless Dock.
+The baseline was [Sunshine 2ad5224a](https://github.com/LizardByte/Sunshine/commit/2ad5224a79f5c89a9ca064d0c4a75efe81474338).
+At the time of the check, the local fork added only
+`src/dock/pairing/server.cpp`. The upstream target excluded that file, as
+confirmed by `build/orig-sun/CMakeFiles/sunshine.dir/link.txt`. Reconfiguring
+from inside `sunshine` embedded local commit `4d771c0d` in the build metadata.
+When invoked from the parent directory, CMake picked up the parent repository's
+commit instead. Later revisions of the Dock fork contain additional changes.
 
-## Как повторить
+**This is an upstream build check.** The resulting
+`build/orig-sun/Sunshine.app` keeps Sunshine's original bundle identifier
+and configuration search paths. The command-line checks used an isolated
+`HOME`. The app was never installed. The server, screen capture and a game
+streaming session were outside the scope of this check. Use the
+[Wireless Dock build instructions](../BUILD_MACOS.md) for the actual host.
 
-Команды выполняются из корня `wireless-dock` после получения подмодулей Sunshine.
-Использованы Homebrew OpenSSL 3.6.4, системный libcurl 8.7.1, Node.js 22.19.0
-и npm 10.9.3. Файлы сборки, включая зависимости, создаются внутри `build`.
+## Reproduce the build
 
-```sh
+Start in the `wireless-dock` root with the Sunshine submodules initialized.
+The recorded run used Homebrew OpenSSL 3.6.4, system libcurl 8.7.1,
+Node.js 22.19.0 and npm 10.9.3. The commands use Bash brace expansion and
+place the build tree, local dependencies and a copy of the web assets under
+`build/`.
+
+```bash
 d="$PWD/build/sun-local"
 mkdir -p "$d/pc" "$d/ui" "$d/home"
 (
@@ -68,21 +73,26 @@ HOME="$d/home" "$bin" --help
 HOME="$d/home" "$bin" --version
 ```
 
-## Наблюдения
+## Build notes
 
-- Первая конфигурация прервалась на отсутствующем pkg-config. Для повторной
-  попытки локально собраны pkgconf 2.4.3 и miniupnpc 2.3.3, а данные для
-  `libcurl.pc` получены из `/usr/bin/curl-config`. В `otool -L` видна системная
-  `/usr/lib/libcurl.4.dylib`. CMake загрузил Boost 1.93.0, TPCircularBuffer,
-  libvirtualhid и пакет FFmpeg `LizardByte/build-deps v2026.1207.15500`.
-- Штатная цель `web-ui` запускает npm в дереве исходников. Здесь потребовалась
-  изолированная копия ресурсов с исходным lock-файлом и конфигурацией Vite.
-  npm выдал предупреждения об ограничениях Node у части зависимостей.
-  Vite 8.4.2 собрал 2676 модулей, в приложении проверено наличие `assets/web/index.html`.
-- Для .app файл `apps.json` штатно попадает в ресурсы на этапе install.
-  Без его копирования в build первая команда `--version` вернула 0, но вывела
-  ошибку создания конфигурации. После добавления штатного ресурса и пересборки
-  проверены вывод версии и создание профиля в изолированном каталоге.
-- Линкер предупредил о повторных ссылках на Boost.Filesystem, libswscale
-  и libavutil. Проверка не охватывает подписание, перенос приложения на
-  другой Mac, доступ к системным разрешениям и совместимость с клиентами.
+- **Dependency discovery.** The first configuration stopped because
+  `pkg-config` was missing. The retry built pkgconf 2.4.3 and miniupnpc 2.3.3
+  locally and generated `libcurl.pc` from `/usr/bin/curl-config`. The output
+  of `otool -L` showed the system library `/usr/lib/libcurl.4.dylib`. CMake
+  fetched Boost 1.93.0, TPCircularBuffer, libvirtualhid and the FFmpeg
+  package from `LizardByte/build-deps v2026.1207.15500`.
+- **Web assets.** The upstream `web-ui` target runs npm in the source tree.
+  This check ran Vite in an isolated copy with the original lockfile and
+  configuration. npm warned that some dependencies expected other Node.js
+  versions. Vite 8.4.2 processed 2,676 modules. The bundle contained
+  `Contents/Resources/assets/web/index.html`.
+- **Application configuration.** The normal install step copies `apps.json`
+  into the bundle. Without it, the first `--version` call returned exit
+  status 0 but reported a configuration error. Copying the upstream macOS
+  assets before rebuilding supplied `Contents/Resources/assets/apps.json`.
+  The follow-up check verified the version output and creation of a profile
+  under the isolated home directory.
+- **Remaining checks.** The linker warned about duplicate references to
+  Boost.Filesystem, libswscale and libavutil. This check did not cover
+  signing, moving the bundle to a different Mac, system permissions or
+  client compatibility.

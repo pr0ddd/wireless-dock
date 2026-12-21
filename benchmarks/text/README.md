@@ -1,117 +1,178 @@
-# HEVC 4:2:0 и 4:4:4 на мелком тексте
+# HEVC 4:2:0 and 4:4:4 on small text
 
-На тесте с M4 Pro **4:4:4 лучше сохраняет цвет тонких штрихов**. Средняя ошибка RGB на пикселях подсвеченного кода уменьшилась на 38%. В этой же короткой пробе на чёрном тексте 4:2:0 дал меньшую ошибку. Для обычных документов ожидаемый выигрыш от смены формата меньше, чем для мелкой цветной разметки.
+On the M4 Pro, **4:4:4 preserved the color of fine strokes better**. Mean
+RGB error on syntax-highlighted code fell by 38%. In the same short trial,
+4:2:0 produced less error on black text. Ordinary documents are likely to
+benefit less from switching formats than small, color-coded text.
 
-[Открыть фрагменты 1:1](results/text-1x.png) · [Увеличение ×4](results/text-4x.png) · [Замеры](results/metrics.csv) · [Размер каждого кадра](results/frames.csv) · [Вывод ffprobe](results/ffprobe.json)
+[View crops at 1:1](results/text-1x.png) · [4× enlargement](results/text-4x.png) · [Measurements](results/metrics.csv) · [Frame sizes](results/frames.csv) · [ffprobe output](results/ffprobe.json)
 
-![Четвёртый кадр, одинаковые фрагменты исходника и декодированных потоков](results/text-1x.png)
+![Matching crops from the source and decoded streams for frame four](results/text-1x.png)
 
-Смотрите PNG в натуральную величину, иначе браузер может сгладить вертикальные полосы. Увеличение ×4 повторяет каждый пиксель блоком 4×4. На обоих изображениях проверено полное совпадение пикселей фрагментов с исходными и декодированными данными.
+View the PNGs at their original size to keep the browser from smoothing
+the vertical stripes. The 4× enlargement repeats each pixel in a 4×4 block.
+We verified that every pixel in the crops in both images matches the
+corresponding source or decoded data.
+The source contains both Latin and Cyrillic characters. Keeping the original
+test strings allows direct comparison with the archived measurements.
 
-## Результаты
+## Results
 
-Средняя абсолютная ошибка одного канала RGB на шкале 0–255. Меньше означает более близкое совпадение с исходными пикселями. В таблице учтены все четыре кадра.
+The table shows mean absolute error per RGB channel on a scale of 0–255
+across all four frames. Lower values indicate a closer match to the source.
 
-| Область | HEVC 4:2:0 | HEVC 4:4:4 |
+| Region | HEVC 4:2:0 | HEVC 4:4:4 |
 |---|---:|---:|
-| Подсвеченный код | 13,78 | 8,55 |
-| Чёрный текст на белом фоне | 5,41 | 8,08 |
-| Красные и синие линии 1 пиксель | 68,33 | 3,07 |
-| Линии 2 пикселя | 51,69 | 2,62 |
-| Линии 3 пикселя | 35,35 | 2,93 |
+| Syntax-highlighted code | 13.78 | 8.55 |
+| Black text on white | 5.41 | 8.08 |
+| Red and blue lines, 1 pixel wide | 68.33 | 3.07 |
+| Lines 2 pixels wide | 51.69 | 2.62 |
+| Lines 3 pixels wide | 35.35 | 2.93 |
 
-Полосы почти одинаковой яркости специально изолируют цветовую детализацию. При 4:2:0 на квадрат 2×2 приходится одна пара значений цветности. Если красный и синий чередуются каждый пиксель, их цвет усредняется в фиолетовый. Для линий в два пикселя важна фаза относительно сетки 2×2. В четвёртом кадре на иллюстрации сетка проходит посередине таких линий. Результат на полосах показывает предельный случай. В реальном тексте присутствует и контраст яркости. На коде ошибка яркости Y′ в этой пробе выросла с 5,09 до 7,22, хотя цвета приблизились к оригиналу.
+The stripes have nearly equal luma to isolate color detail. In 4:2:0, each
+2×2 block shares one pair of chroma samples. When red and blue alternate
+every pixel, they average out to purple. For two-pixel lines, the result
+depends on how the lines align with the 2×2 grid. In frame four, shown
+above, the grid boundaries run through the middle of those lines.
 
-**Цена в этом прогоне** — 352 632 байта у 4:2:0 и 532 114 байт у 4:4:4 за четыре кадра (+51%). Обеим сессиям передана одна цель 45 Мбит/с. Битрейт VT усредняется по времени, и в столь короткой последовательности особенно велик вклад первого ключевого кадра. Эти 51% нельзя переносить на длительный сетевой трафик. Время от отправки до callback VT для трёх P-кадров составило 3,31–3,62 мс у 4:2:0 и 6,16–15,85 мс у 4:4:4. Последовательность короткая, с холодным стартом и возможной конкуренцией за энкодер с активным сеансом. Устойчивый FPS и сквозную задержку по ней определить нельзя.
+The stripes illustrate an extreme case. Real text also has luma contrast.
+On the code sample, luma error (Y′) rose from 5.09 to 7.22 even as colors
+moved closer to the original.
 
-## Битрейт при прокрутке
+**The four frames totaled 352,632 bytes in 4:2:0 and 532,114 bytes in
+4:4:4 (+51%).** Both sessions targeted 45 Mbps. VideoToolbox (VT) averages
+bitrate over time, so the first keyframe has an outsized effect on such a
+short sequence. The 51% increase does not predict long-term network usage.
 
-В [отдельном прогоне](results/rates.csv) кодировщик хоста на M4 Pro получил
-по 180 одинаковых для каждого режима синтетических кадров 1920×1080.
-Сдвиг по вертикали 13 пикселей за кадр, каждые 45 кадров меняется страница.
-Метки времени соответствуют 90 обновлениям в секунду, подсказки VideoToolbox
-соответствуют профилю 240 Гц для 4:4:4 и 144 Гц для 4:2:0. Тест ждёт каждый
-кадр и исключает пропуски. Интервалы подачи не моделируют реальную частоту вывода.
-Проверены число декодированных кадров, формат цветности и размер потока.
+For the three P-frames, the time from submission to the VT callback ranged
+from 3.31 to 3.62 ms for 4:2:0 and from 6.16 to 15.85 ms for 4:4:4.
+The sequence included a cold start, and an active session may have competed
+for the encoder. This short run cannot establish sustained FPS or end-to-end
+latency.
 
-| Цветность | Цель, Мбит/с | Получено, Мбит/с | Ошибка RGB кода | Ошибка RGB чёрного текста |
+## Bitrate while scrolling
+
+In a [separate run](results/rates.csv), the M4 Pro host encoder received
+the same 180 synthetic 1920×1080 frames in each mode. The content scrolled
+vertically by 13 pixels per frame and changed pages every 45 frames.
+Timestamps corresponded to 90 updates per second. The frame rate hints
+sent to VideoToolbox matched the display profile of 240 Hz for 4:4:4 and
+144 Hz for 4:2:0.
+
+The test waits for every frame to avoid drops. Submission intervals do
+not simulate actual presentation timing. We verified the decoded frame
+count, chroma format and stream size.
+
+| Chroma | Target Mbps | Actual Mbps | RGB error, code | RGB error, black text |
 |---|---:|---:|---:|---:|
-| 4:4:4 | 120 | 36,92 | 1,351 | 0,803 |
-| 4:4:4 | 150 | 36,22 | 1,288 | 0,744 |
-| 4:4:4 | 180 | 35,32 | 1,254 | 0,711 |
-| 4:2:0 | 60 | 60,35 | 11,458 | 0,928 |
-| 4:2:0 | 75 | 64,44 | 11,381 | 0,799 |
-| 4:2:0 | 90 | 65,26 | 11,355 | 0,748 |
+| 4:4:4 | 120 | 36.92 | 1.351 | 0.803 |
+| 4:4:4 | 150 | 36.22 | 1.288 | 0.744 |
+| 4:4:4 | 180 | 35.32 | 1.254 | 0.711 |
+| 4:2:0 | 60 | 60.35 | 11.458 | 0.928 |
+| 4:2:0 | 75 | 64.44 | 11.381 | 0.799 |
+| 4:2:0 | 90 | 65.26 | 11.355 | 0.748 |
 
-Увеличение целевого битрейта с 75 до 90 и со 150 до 180 уменьшило ошибку
-цветного кода на 0,23% и 2,65% соответственно. На полосах шириной один пиксель
-повышение битрейта в 4:2:0 почти ничего не изменило. Числа описывают точность
-пикселей без оценки субъективной заметности. На этом материале фактические
-размеры потоков далеки от некоторых целей, сильна зависимость от содержимого.
-Запуск был одиночным, под нагрузкой от рабочего сеанса. Время кодирования
-в CSV включает конкуренцию за оборудование. Для выбора профиля нужны
-длительные сетевые тесты с реальной нагрузкой и одинаковыми частотами.
+Raising the target from 75 to 90 Mbps and from 150 to 180 Mbps reduced RGB
+error on colored code by 0.23% and 2.65%, respectively. Increasing the
+bitrate in 4:2:0 made almost no difference to the one-pixel stripes.
 
-После сборки теста команда для повтора из каталога benchmarks/text
+These measurements quantify pixel accuracy. They do not establish how
+noticeable the differences are. Actual bitrate depends heavily on content
+and fell well below some targets in this sample. We ran each setting once
+while a regular session was active. The encode times in the CSV include
+hardware contention. Choosing a profile calls for longer network tests
+under real workloads at matching frame rates.
+
+After building the benchmark, run this command from `benchmarks/text` to
+repeat the scrolling test.
 
 ```sh
 python3 rates.py .build/wd-text-bench > .build/rates.csv
 ```
 
-## Детализированное движение и выбор битрейта
+## Detailed motion and bitrate selection
 
-Для проверки экономии трафика я бы начал с **45/90/45 Мбит/с**. На сложном движении
-сумма потоков уменьшилась на 40% относительно 75/150/75, при прокрутке текста
-примерно на 22%. На цветном коде средняя ошибка RGB в центре выросла с 1,29
-до 1,47 уровня из 255. Для минимальной потери деталей среди сниженных профилей
-подходит 60/120/60. На тексте он экономит только 4,5%. Это варианты для проверки
-на рабочем месте. Параметры сеанса тест не меняет.
+For a bandwidth-saving trial, start with **45/90/45 Mbps**. Compared with
+75/150/75, the estimated combined bitrate fell by 40% during complex motion
+and about 22% while scrolling text. On the center display, mean RGB error
+for colored code rose from 1.29 to 1.47 on a 0–255 scale.
 
-| Цель слева / центр / справа, Мбит/с | Движение, сумма Мбит/с | Прокрутка, сумма Мбит/с | RGB PSNR на движении, бок / центр, дБ | p95 размера кадра, бок / центр, кБ |
+Of the lower-bitrate profiles, 60/120/60 preserved the most detail. It
+saved only 4.5% on text. Both are candidates for testing at the workstation.
+The benchmark leaves session settings unchanged.
+
+| Target Mbps, left / center / right | Motion, total Mbps | Scrolling, total Mbps | Motion RGB PSNR, side / center, dB | p95 frame size, side / center, kB |
 |---|---:|---:|---:|---:|
-| 75 / 150 / 75 | 299,81 | 165,10 | 33,00 / 36,02 | 123 / 239 |
-| 60 / 120 / 60 | 239,78 | 157,62 | 32,67 / 35,47 | 104 / 198 |
-| 45 / 90 / 45 | 179,80 | 128,48 | 32,27 / 34,82 | 83 / 155 |
-| 30 / 60 / 30 | 119,93 | 94,73 | 31,68 / 34,04 | 59 / 114 |
+| 75 / 150 / 75 | 299.81 | 165.10 | 33.00 / 36.02 | 123 / 239 |
+| 60 / 120 / 60 | 239.78 | 157.62 | 32.67 / 35.47 | 104 / 198 |
+| 45 / 90 / 45 | 179.80 | 128.48 | 32.27 / 34.82 | 83 / 155 |
+| 30 / 60 / 30 | 119.93 | 94.73 | 31.68 / 34.04 | 59 / 114 |
 
-Сумма рассчитана по отдельным измерениям одного бокового потока HEVC 4:2:0
-и центрального HEVC 4:4:4. Боковой учтён дважды. Во всех запусках 1920×1080.
-Реальная сеть, три одновременных потока, вертикальный режим и накладные расходы
-протокола в эту оценку не входят. Один кБ равен 1000 байт.
+The totals combine separate measurements of one HEVC 4:2:0 side stream
+and one HEVC 4:4:4 center stream, counting the side stream twice. All runs
+used 1920×1080. The estimate excludes live networking, three concurrent
+streams, portrait orientation and protocol overhead. One kB is 1,000 bytes.
 
-[Восемь измерений движения](results/motion.csv) и [прокрутка текста](results/rates.csv)
-используют одинаковые метки времени 90 кадров/с и подсказки VT 144 и 240 Гц.
-Синтетическая камера над цветным рельефом движется, поворачивается и меняет
-масштаб. Текстура строится один раз из шума восьми масштабов. В каждом прогоне
-одна аппаратная сессия VT закодировала 180 кадров, включая один ключевой.
-Контрольная сумма исходного BGRA совпала во всех восьми прогонах и при
-повторном рендере для оценки. ffprobe проверил формат HEVC, метаданные цвета,
-количество и размеры кадров. Битрейт рассчитан по объёму потока Annex B за
-две секунды видеоряда. Время подготовки кадров исключается из этой длительности.
+The [eight motion runs](results/motion.csv) and [scrolling test](results/rates.csv)
+used the same 90 FPS timestamps and VT frame rate hints of 144 and 240 Hz.
+A synthetic camera moves, rotates and zooms over colorful terrain. The
+generator builds the texture once from eight scales of noise. Each run
+used one hardware VT session to encode 180 frames, including one keyframe.
+The source BGRA checksum matched across all eight runs and the reference
+frames rendered again for scoring.
 
-FFmpeg декодировал каждый поток в RGB с разворачиванием видеодиапазона по
-BT.709. Сравнение охватывает все 373 248 000 пикселей. MAE — среднее абсолютное
-отклонение, PSNR равен `10 log₁₀(255² / MSE)`, где MSE — среднее квадратов
-ошибок по всей последовательности. Чем выше PSNR, тем точнее восстановлены пиксели.
-В CSV также приведены метрики яркости Y′, максимальный размер кадра и p95 времени
-кодирования. p95 — 171-е значение из 180 по возрастанию. Двухсекундный синтетический
-тест не оценивает видимость отличий, устойчивый FPS и задержку на мониторе.
+ffprobe verified the HEVC format, color metadata, frame count and frame
+sizes. Bitrate is based on the Annex B stream size for two seconds of video.
+Frame preparation time is excluded from that duration.
+
+FFmpeg decoded each stream to RGB, expanding video range using BT.709.
+The comparison covers all 373,248,000 pixels. MAE is the mean absolute
+error. PSNR equals `10 log₁₀(255² / MSE)`, where MSE is the mean squared
+error over the entire sequence. Higher PSNR indicates more accurate pixel
+reconstruction.
+
+The CSV also includes luma (Y′) metrics, maximum frame size and p95 encode
+time. The 95th percentile is the 171st of 180 values in ascending order.
+The two-second synthetic test does not measure perceptual differences,
+sustained FPS or display latency.
 
 ```sh
 python3 rates.py .build/wd-text-bench --motion > .build/motion.csv
 .build/wd-text-bench sample-motion .build/sample.png
 ```
 
-## Условия и повторение
+## Test setup and reproduction
 
-MacBook Pro с Apple M4 Pro, macOS 27.2.1, 21 декабря 2026 года. Рендер CoreText и CoreGraphics в памяти. В каждом кадре 1920×1080 двенадцать областей с разными размерами шрифта, номером кадра и сдвигом на несколько пикселей. Для обеих сессий используются одни и те же четыре исходных буфера sRGB. Экран пользователя, окна приложений и настройки мониторов в тест не входят.
+The four-frame test ran on December 21, 2026, on a MacBook Pro with an
+Apple M4 Pro running macOS 27.2.1. CoreText and CoreGraphics rendered the
+test in memory. Each 1920×1080 frame contained twelve regions with varying
+font sizes, a frame number and a shift of a few pixels. Both sessions used
+the same four sRGB source buffers. The test excluded the user's desktop,
+application windows and monitor settings.
 
-- Одна и та же реализация [Encoder](../../mac-host/capture/encoder.mm) с обязательным аппаратным ускорением. Обе сессии по очереди получают один I-кадр и три P-кадра. Временные метки и подсказка частоты заданы для 90 Гц.
-- На входе 4:2:0 синтетический NV12 420v с матрицей BT.709 и усреднением цветности внутри 2×2. Для 4:4:4 используется BGRA с преобразованием в VT. Это сравнение двух путей приложения. Реальный алгоритм преобразования ScreenCaptureKit может отличаться.
-- ffprobe подтвердил HEVC Main yuv420p и HEVC RExt yuv444p, по четыре кадра, без B-кадров. У обоих потоков видеодиапазон, матрица и первичные цвета BT.709, передаточная функция IEC 61966-2-1 (sRGB). FFmpeg 8.0 декодирует и разворачивает диапазон в RGB с билинейной интерполяцией цветности. Драйверы Windows могут иначе восстанавливать цветность. Измерений NVDEC, вывода на LG и физического цвета панели здесь нет.
-- Для текста учитываются исходные пиксели с отличием от фона более восьми уровней хотя бы в одном канале. Для линий учитываются все пиксели внутри полосатого прямоугольника. В CSV отдельно приведена ошибка Y′, рассчитанной из выходного RGB с коэффициентами BT.709.
+- Both sessions used the same [Encoder](../../mac-host/capture/encoder.mm)
+  with hardware acceleration required. They ran sequentially, each encoding
+  one I-frame and three P-frames. Timestamps and the frame rate hint were
+  set for 90 Hz.
+- The 4:2:0 path used synthetic NV12 420v input with a BT.709 matrix and
+  chroma averaged over each 2×2 block. The 4:4:4 path used BGRA input with
+  conversion in VT. These are the two input paths used by the app.
+  ScreenCaptureKit's actual conversion algorithm may differ.
+- ffprobe confirmed HEVC Main yuv420p and HEVC RExt yuv444p, each with
+  four frames and no B-frames. Both streams used video range, BT.709 matrix
+  and primaries, and the IEC 61966-2-1 (sRGB) transfer function. FFmpeg 8.0
+  decoded and expanded the video range to RGB with bilinear chroma
+  interpolation. Windows drivers may reconstruct chroma differently. The
+  test excluded NVDEC, presentation on the LG monitors and physical panel
+  color measurements.
+- Text measurements include source pixels that differ from the background by
+  more than eight levels in at least one channel. Line measurements include
+  every pixel inside each striped rectangle. The CSV reports Y′ error
+  separately, calculated from output RGB using BT.709 coefficients.
 
-Из этого каталога на Mac с Xcode, CMake, Python 3 и FFmpeg в PATH можно повторить тест в отдельной директории.
+To repeat the test in a separate directory, run the following commands
+from this directory on a Mac with Xcode, CMake, Python 3 and FFmpeg in
+`PATH`.
 
 ```sh
 cmake -S . -B .build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
@@ -119,4 +180,6 @@ cmake --build .build --parallel 2
 python3 run.py .build/wd-text-bench .build/repeat
 ```
 
-Временные исходные и декодированные буферы удаляются после прогона. Остаются PNG, метрики, параметры потока и размер кадров. Программа не использует ScreenCaptureKit и не создаёт виртуальные мониторы.
+The test removes temporary source and decoded buffers after the run. It
+keeps the PNGs, metrics, stream parameters and per-frame sizes. The program
+uses no ScreenCaptureKit APIs and creates no virtual displays.

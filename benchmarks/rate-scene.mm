@@ -135,7 +135,7 @@ int main(int argc,char** argv){
             [view.layer addSublayer:art];
             [view.layer addSublayer:code];
             CATextLayer* title=[CATextLayer layer];
-            title.string=@"  Wireless Dock    •    Замер плавности    •    Двойной клик для выхода";
+            title.string=@"  Wireless Dock    •    Frame rate test    •    Double-click to exit";
             title.fontSize=18;
             title.foregroundColor=rgb(0xc3f5ef).CGColor;
             title.backgroundColor=rgb(0x0d1523).CGColor;

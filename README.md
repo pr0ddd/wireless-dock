@@ -95,10 +95,9 @@ this feature. Keep **View only** enabled to avoid remote input from the PC.
 
 ## Setup
 
-1. Launch **Wireless Dock Host.app** on macOS. Use a consistent install path.
-   Grant Screen & System Audio Recording to that copy in Privacy & Security.
-   If necessary, drag it from Finder into the screen recording list and relaunch.
-   New ad hoc signatures may require fresh consent. See [Mac setup](BUILD_MACOS.md).
+1. Install the signed **Wireless Dock Host.app** on macOS. Choose
+   **Screen Recording…** in the menu bar and approve the system request.
+   Relaunch if prompted. See [Mac setup](BUILD_MACOS.md).
 2. On Windows, extract the complete ZIP and run **WirelessDockClient.exe**
    without arguments for initial pairing. In **Settings**, leave the host blank
    for discovery or enter the Mac's IPv4 address or hostname. Arrange displays,
@@ -112,10 +111,14 @@ this feature. Keep **View only** enabled to avoid remote input from the PC.
 
 | Windows shortcut | Action |
 | --- | --- |
-| Ctrl + Alt + F12 | Switch input control |
+| Ctrl + Alt + F12 | Hide or restore the streams and release or resume input |
 | Ctrl + Alt + F11 | Connect or disconnect |
 | Ctrl + Alt + F10 | Toggle statistics |
 | Ctrl + Alt + F9 | Open display settings |
+
+In **View only**, the streams stay above the Windows taskbar even when
+started remotely. Press **Ctrl + Alt + F12** on the PC to return to Windows
+without ending the session.
 
 The optional **Ask when Mac appears** prompt belongs to the standalone Windows
 editor. It checks Ethernet and Wi-Fi every four seconds, verifies the paired

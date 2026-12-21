@@ -1,57 +1,53 @@
-# Захват и аппаратное кодирование на Mac
+# Screen capture and hardware encoding on macOS
 
-Один объект `wd::capture::Stream` владеет одной парой ScreenCaptureKit и VideoToolbox. Все потоки работают в одном процессе. Менеджер сеанса получает текущий `ActiveDisplay.id` от дисплейного менеджера, задаёт параметры кодирования в `Config`, передаёт их в `start` и останавливает все захваты перед удалением дисплеев. Только у одного экрана нужен флаг `audio`. Настройки системы и пользовательские конфигурации не меняются.
+Each `wd::capture::Stream` owns one ScreenCaptureKit stream and one
+VideoToolbox encoder. All display streams run in the same process. The session
+manager passes the current `ActiveDisplay.id` from the [display manager](../displays/README.md)
+to `Config::display_id` and calls `start` with the requested video settings.
+If the session needs system audio, enable `Config::audio` on exactly one stream.
+Stop the capture streams before removing their displays.
 
-## Проверенный результат на M4 Pro
+## Hardware results on M4 Pro
 
-Испытания прошли 21 декабря 2026 на macOS 27.2.1 arm64, Apple M4 Pro, Apple Clang 21.0.0, сборка Release. Пробы аппаратуры запускались вне песочницы Codex. В песочнице VideoToolbox возвращал −12903 для H.264 и HEVC, а предварительная проверка записи экрана давала отрицательный результат.
+The December 2026 measurements used a Release build on an Apple M4 Pro with
+macOS 27.2.1 arm64 and Apple Clang 21.0.0. Hardware probes ran outside the
+development sandbox. Inside it, VideoToolbox returned `−12903` for H.264 and
+HEVC, and Screen Recording preflight reported no access.
 
-- [Прямой опрос VideoToolbox](results/preflight.txt) подтвердил аппаратные энкодеры H.264 и HEVC. Аппаратное **декодирование** AV1 доступно, создание обязательного аппаратного энкодера AV1 вернуло −12908. Это согласуется со [спецификацией M4 Pro](https://support.apple.com/en-ie/121553). Кодек AV1 можно запрашивать явно. Модуль проверит возможность аппаратного кодирования и вернёт ошибку на этом Mac. Программный запасной путь отсутствует. Выдача OBU на оборудовании с настоящим AV1-энкодером ещё не испытана.
-- [Три секунды захвата основного экрана и звука](results/capture-audio.txt) дали 145 кадров от ScreenCaptureKit и 146 кадров HEVC 4:2:0, включая повторную отправку последней картинки по запросу ключевого кадра. Подтверждены смена битрейта и 144 000 стереофреймов за 3 с. Воспроизведение и синхронизация на клиенте здесь не измерялись.
-- [Отдельная проба 4:4:4](results/capture-444.txt) получила 171 аппаратно закодированный кадр с текущего экрана через BGRA и HEVC Main444. Профиль проверяется по `hvcC.chroma_format_idc == 3` на каждом ключевом кадре. [FFmpeg и ffprobe](results/codec-checks.json) декодировали по 120 синтетических кадров HEVC Main 4:2:0, HEVC RExt 4:4:4 и H.264 High 4:2:0 без B-кадров. [На RTX 4090](../../benchmarks/README.md) проверен аппаратный вывод 4:4:4 в VUYX на центральном LG и 4:2:0 в NV12 на боковых. Точность физического цвета без колориметра неизвестна.
-- Выделенный режим Apple Low Latency Rate Control можно запросить флагом `low_latency_rate_control`. На этой системе кодировщик в данном режиме не отдал свойство подтверждения аппаратного ускорения (−12900). Модуль отказался начинать передачу. Во всех приведённых измерениях применён обычный аппаратный энкодер с RealTime и без перестановки кадров.
+**HEVC and H.264 hardware encoding worked on this Mac.** The
+[VideoToolbox probe](results/preflight.txt) confirmed hardware AV1 decoding,
+but an AV1 session requiring a hardware encoder failed with `−12908`. This
+matches the [M4 Pro specifications](https://support.apple.com/en-ie/121553).
+An explicit AV1 request checks the hardware and fails on this system. There is
+no software fallback. AV1 output in low-overhead OBU format still needs testing
+on a Mac with a compatible hardware encoder.
 
-## Передача цветов рабочего стола
+| Test | Result |
+| --- | --- |
+| [Primary display and audio, 3 seconds](results/capture-audio.txt) | ScreenCaptureKit supplied 145 frames. The encoder produced 146 HEVC 4:2:0 frames, including a repeat of the latest image for a keyframe request. The bitrate change succeeded. The audio track delivered 144,000 stereo frames. |
+| [HEVC 4:4:4 capture](results/capture-444.txt) | BGRA input and HEVC Main444 produced 171 hardware-encoded frames. The encoder checks `hvcC.chroma_format_idc == 3` on each keyframe. |
+| [Synthetic bitstreams](results/codec-checks.json) | FFmpeg and ffprobe verified 120 frames each of HEVC Main 4:2:0, HEVC RExt 4:4:4 and H.264 High 4:2:0. All three streams had zero B-frames. |
+| [RTX 4090 client](../../benchmarks/README.md) | The center display used a VUYX hardware surface for 4:4:4. Both side displays used NV12 for 4:2:0. |
 
-Для H.264 и HEVC выбран SDR sRGB. В [настройках ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/colorspacename) запрашивается `kCGColorSpaceSRGB`. Выход остаётся NV12 420v либо BGRA в режиме HEVC 4:4:4. Для 420v применяется матрица BT.709. В VideoToolbox передаются первичные цвета BT.709, [функция переноса sRGB](https://developer.apple.com/documentation/corevideo/kcvimagebuffertransferfunction_srgb) и матрица BT.709. В VUI это комбинация 1 / 13 / 1. Поток использует видеодиапазон Y′ 16–235 и Cb/Cr 16–240. Клиенту нужно один раз развернуть его в RGB 0–255 по BT.709. Так настроен [видеопроцессор D3D11](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_video_processor_color_space) в `moonlight-qt/app/dock/d3d11.cpp`. Для непроверенного кодирования AV1 сохранён прежний профиль 709.
+The audio test measured capture only. Client playback and A/V synchronization
+were outside its scope. The GPU surface checks establish the decoded pixel
+formats. Measuring physical panel color accuracy requires a colorimeter.
 
-[Замер на 32 цветовых полях](results/color-checks.json) сравнивает два варианта преобразования исходной таблицы sRGB через CoreGraphics. Режим `video` запрашивает пространство ITU-R 709, `desktop` сохраняет sRGB. Для 4:2:0 тест сам готовит NV12 по матрице BT.709. Для 4:4:4 он подаёт BGRA. Тестовые поверхности получают соответствующие метаданные. Для каждого варианта VT аппаратно кодирует один ключевой кадр 640×320. ffprobe проверяет VUI, FFmpeg декодирует Y′CbCr. Сценарий вычисляет RGB по обратной матрице и сравнивает центральный пиксель каждого поля с исходными кодами. Результат выражен в уровнях 8-битного канала, среднее по 96 значениям.
+Set `low_latency_rate_control` to request
+[Apple's dedicated low-latency mode](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_enablelowlatencyratecontrol).
+In that mode the tested system failed to confirm hardware acceleration
+(`−12900`), so the module refused to stream. All performance measurements
+below used the standard hardware encoder with `RealTime` enabled and frame
+reordering disabled.
 
-| Кодек | Средняя абсолютная ошибка 709 → sRGB | Максимальная ошибка 709 → sRGB |
-|---|---|---|
-| HEVC 4:2:0 | 5,833 → 0,302 | 13 → 1 |
-| H.264 4:2:0 | 5,833 → 0,302 | 13 → 1 |
-| HEVC 4:4:4 | 5,885 → 0,292 | 13 → 2 |
+## Build and reproduce the measurements
 
-Например, для серого RGB (16, 16, 16) прежнее преобразование дало (28, 28, 28), новое сохранило (16, 16, 16). Контрольная таблица проверяет преобразование профиля и битовый поток. В этой проверке не использовались захват экрана, дисплеи пользователя и устройство Windows. На совпадение реальных цветов также влияют профиль и калибровка монитора, системные преобразования, True Tone и HDR. Цвета вне sRGB в этом режиме не воспроизводятся полностью. Измерение центрального пикселя не характеризует потери на границах цветного текста при 4:2:0.
-
-Выбор профиля происходит при запуске. Приложение не добавляет чтения или копирования пикселей на CPU и не меняет лимиты FPS, битрейта и очередей. Влияние нового профиля на время внутренних преобразований ScreenCaptureKit на реальном экране не измерялось. Предыдущие замеры захвата и скорости выполнены до перехода на sRGB.
-
-## Сравнение нагрузки
-
-Ниже измерения **только кодирования** HEVC 4:2:0. Каждая строка представляет один запуск на 10 секунд с холодным стартом. Три независимые сессии используют 1920×1080 слева и по центру, 1080×1920 справа. Порядок чисел всегда левый, центральный, правый. Последние две строки относятся к эксперименту с одной сессией 5760×1080. Общая виртуальная панель не создаётся.
-
-| Запрос FPS | Целевые Мбит/с | Получено FPS | Среднее, мс | p95, мс | Пропуски до VT |
-|---|---|---|---|---|---|
-| [60 / 120 / 60](results/hevc-base.csv) | 30 / 60 / 30 | 59,9 / 119,6 / 59,9 | 3,87 / 5,67 / 9,34 | 5,04 / 8,53 / 12,09 | 1 / 4 / 1 |
-| [90 / 90 / 90](results/hevc-90.csv) | 40 / 60 / 40 | 89,8 / 89,8 / 88,8 | 5,79 / 8,52 / 11,31 | 14,51 / 18,04 / 21,18 | 2 / 2 / 12 |
-| [120 / 120 / 120](results/hevc-balanced.csv) | 50 / 80 / 50 | 115,3 / 108,1 / 101,0 | 9,65 / 11,98 / 14,20 | 16,74 / 19,08 / 20,87 | 47 / 119 / 190 |
-| [144 / 240 / 144](results/hevc-target.csv) | 60 / 120 / 60 | 110,7 / 115,9 / 97,2 | 14,00 / 14,86 / 16,40 | 20,14 / 21,23 / 22,76 | 333 / 1 241 / 468 |
-| [Одна сессия 90](results/hevc-packed90.csv) | 150 | 89,8 | 9,22 | 11,67 | 2 |
-| [Одна сессия 120](results/hevc-packed120.csv) | 150 | 113,8 | 10,68 | 18,26 | 62 |
-
-**Что измерено.** Предварительно созданы 12 кадров NV12 с IOSurface на поток. Высококонтрастный узор движется при переключении кадров. Для большой картинки три таких же рисунка объединены заранее, портретный повёрнут на 90° по часовой стрелке. Время захвата, сборки, вращения, копирования с GPU, сети, декодирования и показа исключено. Объединение также требует общего ритма кадров, клиентского разделения и поддержки ширины 5760. Полученные данные недостаточны, чтобы считать такой путь быстрее по сквозной задержке. Настоящие рабочие столы меняются неодинаково, и нагрузка может заметно отличаться.
-
-Бенчмарк подаёт кадры с номинальной частотой по монотонным часам. При совпадении дедлайнов подача выполняется по порядку экранов, что может дать преимущество левому. Время измеряется от вызова кодирования до входа в callback VT, включая ожидание внутри VT. Упаковка Annex B исключена из этого интервала. FPS равен числу выданных кадров после дренирования, делённому на длительность окна подачи. При двух занятых слотах пропуск учитывается в `busy_skips`. Пропущенные дедлайны планировщика попадают в `late_skips`. Сумма этих колонок даёт последний столбец. Во всех шести прогонах VT закодировал каждый принятый кадр (`vt_drops=0`). В обычном захвате при перегрузке дополнительно удерживается последняя поверхность до освобождения слота. `actual_mbps` показывает реальную среднюю нагрузку сжатого потока. Номинальный битрейт не гарантирует расхода ровно этого количества бит.
-
-В [исходной серии](results/original/) использовались те же три видеоряда без подсказки приоритета скорости и без ограничения всплеска битрейта. В профиле 60/120/60 центральный экран дал 112,9 FPS со средним временем 12,16 мс. После включения `PrioritizeEncodingSpeedOverQuality` и `DataRateLimits` на 1,5 номинального битрейта в секунду получилось 119,6 FPS и 5,67 мс. Цена в качестве требует визуального сравнения на клиенте. Разброс между запусками и влияние температуры не изучены. Режим 144/240/144 не достигнут. Режим 90/90/90 близок к цели по количеству кадров, но задержка на правом экране всё ещё велика.
-
-## Воспроизведение
-
-Из каталога `wireless-dock/mac-host/capture` с установленными Xcode и CMake.
+Run these commands from `wireless-dock/mac-host/capture` with Xcode and CMake
+3.20 or later installed. Run each benchmark in isolation to avoid contention
+for the hardware encoder.
 
 ```sh
-cmake -S . -B .build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+cmake -S . -B .build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DBUILD_TESTING=ON
 cmake --build .build --parallel
 ctest --test-dir .build --output-on-failure
 .build/wd-capture-probe
@@ -63,16 +59,182 @@ python3 check_samples.py .build/wd-vt-bench
 python3 check_color.py .build/wd-color-probe
 ```
 
-Обе команды Python требуют `ffprobe` и `ffmpeg` в PATH, создают и декодируют только синтетические видеопотоки во временном каталоге. Цветовая проверка собирается при `BUILD_TESTING=ON` и требует аппаратного HEVC Main444. Бенчмарк принимает `hevc`, `hevc444`, `h264` или `av1`. При недоступном аппаратном кодеке он завершается с ошибкой. Для короткой пробы одного потока 1920×1080 предусмотрен профиль `single`. Не запускайте одновременно другие тесты аппаратуры при сравнении производительности.
+- With no arguments, `wd-capture-probe` reports hardware availability and
+  checks permissions without capturing the screen or showing a permission
+  prompt. The `capture-preflight` test can pass even if the encoder is
+  unavailable. Inspect `hardware_encoder_verified` for each codec.
+  `capture-guards` checks that invalid inputs fail before a session opens.
+- `wd-vt-bench` accepts `hevc`, `hevc444`, `h264` or `av1` and a duration
+  of 1–300 seconds. A missing hardware encoder is an error. For a short
+  1920 × 1080 run, use `.build/wd-vt-bench single hevc 2`. An optional final
+  path prefix writes one synthetic elementary stream per track.
+- Both Python checks require `ffmpeg` and `ffprobe` on `PATH`. They create
+  and decode synthetic streams in a temporary directory. The color probe
+  requires `BUILD_TESTING=ON` and hardware HEVC Main444 support.
 
-Без параметров `wd-capture-probe` выводит доступность оборудования, не записывает экран и не выдаёт системный запрос разрешений. Тест `capture-preflight` проверяет выполнение опроса и может пройти при отсутствии аппаратуры. Тест `capture-guards` проверяет отказы на некорректных входах до открытия сессии. Для явной проверки реального основного дисплея запускайте `.build/wd-capture-probe --capture`, `--capture-audio` либо `--capture-444`. Они требуют уже выданного разрешения Screen Recording, работают три секунды и выводят только счётчики. Кадры и звук не сохраняются и не пересылаются.
+### Optional tests with real screens
 
-При совместной сборке с `wd_displays` и `BUILD_TESTING=ON` доступен `wd-capture-layout-test --exercise`. Он **временно меняет основной монитор**, создаёт три виртуальных экрана и проверяет запуск и остановку захвата на фоновом потоке, принудительный ключевой кадр и единственный аудиоканал. Вариант `--exercise-mixed` использует H.264, HEVC и HEVC 4:4:4 соответственно. Оба варианта исключены из автоматического CTest. В рамках проверки этого модуля утилита собрана, но не запускалась, чтобы сохранить уже созданные пользователем экраны BetterDisplay.
+The following commands require Screen Recording permission in advance.
+Each captures the current primary display for three seconds, requests a
+keyframe and changes the bitrate halfway through. The probes print counters
+without storing or transmitting video or audio.
 
-## Детали реализации и источники
+| Command | Input |
+| --- | --- |
+| `.build/wd-capture-probe --capture` | Primary display, HEVC 4:2:0 |
+| `.build/wd-capture-probe --capture-audio` | Primary display, HEVC 4:2:0 and system audio |
+| `.build/wd-capture-probe --capture-444` | Primary display, HEVC 4:4:4 |
 
-Проверенная основа — [Sunshine 2ad5224a](https://github.com/LizardByte/Sunshine/tree/2ad5224a79f5c89a9ca064d0c4a75efe81474338), GPLv3. В `src/video.cpp` код асинхронного захвата выбирает один `disp` по первому контексту. В `src/platform/macos/sc_capture.mm` уже есть ScreenCaptureKit и слот последнего кадра. В `vt_encoder.mm` есть прямой VT, ограничение очереди, выдача Annex B и явный отказ для AV1. Новый модуль на Objective-C++ с ARC сохраняет принцип ограниченной очереди отдельно для каждой роли и передаёт сжатые данные менеджеру сеанса без зависимости от глобального переключателя дисплеев. Исходники модуля имеют лицензию GPL-3.0-only.
+A combined build with `wd_displays` and `BUILD_TESTING=ON` also provides
+`wd-capture-layout-test`. **This test creates three temporary virtual screens
+and can change the layout and primary display.** It runs capture on a worker
+thread, requests keyframes, checks that only the center track carries audio,
+stops the streams and verifies restoration of the original primary display.
 
-[ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos) поставляет CVPixelBuffer на IOSurface. Буфер отправляется в VT напрямую без чтения пикселей на CPU. Внутренние преобразования Apple, особенно при BGRA → Main444, возможны. При простое пропускаются пустые обновления, а для восстановления по запросу IDR доступна последняя картинка. Захват идёт через `SCStream` с глубиной 6. Передача отдельных прямоугольников, дополнительный Metal-композитор и HDR отсутствуют. У звука собственная последовательная очередь, 48 кГц, стерео S16 с преобразованием из PCM. Микрофон не используется. Метки времени обоих треков заданы в микросекундах.
+- `wd-capture-layout-test --exercise` uses HEVC 4:2:0 on all three screens.
+- `wd-capture-layout-test --exercise-mixed` uses H.264 on the left,
+  HEVC 4:2:0 in the center and HEVC 4:4:4 on the right.
 
-Модуль требует [аппаратное кодирование](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_requirehardwareacceleratedvideoencoder) и дополнительно проверяет фактическое ускорение перед отправкой. Ключевые кадры H.264/HEVC включают SPS, PPS и при HEVC также VPS. Стандартный интервал равен двум секундам в кадрах при номинальном FPS. Для статичного рабочего стола это не таймер. [Выделенный режим Apple](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_enablelowlatencyratecontrol) использует бесконечный GOP, поэтому его настройка интервала отличается. Обработчики данных должны быстро передавать работу очереди сеанса. Вызовы жизненного цикла из callback запрещены. Суммарная задержка захвата основана на `SCStreamFrameInfoDisplayTime`, учитываются только корректные отметки времени. При нуле образцов метрика недоступна.
+Both modes are excluded from CTest. The layout test was built but left
+unrun in the original module checks to preserve the existing virtual screens.
+See the [host trials](../../benchmarks/README.md) for separate network results.
+
+## Desktop color
+
+H.264 and HEVC use SDR sRGB. The host requests `kCGColorSpaceSRGB` in
+[ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/colorspacename).
+The capture format is video-range NV12 (`420v`) for 4:2:0 and BGRA for HEVC
+4:4:4. The NV12 conversion uses the BT.709 matrix.
+
+VideoToolbox signals BT.709 primaries, the
+[sRGB transfer function](https://developer.apple.com/documentation/corevideo/kcvimagebuffertransferfunction_srgb)
+and the BT.709 matrix, corresponding to VUI values 1 / 13 / 1. The encoded
+video range is 16–235 for Y′ and 16–240 for Cb/Cr. The client should expand
+that range to RGB 0–255 exactly once with the BT.709 matrix. The
+[D3D11 video processor](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_video_processor_color_space)
+in `moonlight-qt/app/dock/d3d11.cpp` uses this conversion. The unverified AV1
+encoder path retains its original BT.709 transfer function.
+
+### Synthetic color check
+
+The [32-patch test](results/color-checks.json) compares two CoreGraphics
+conversions of an sRGB chart. The `video` variant requests ITU-R 709 and
+`desktop` preserves sRGB. The test generates NV12 using the BT.709 matrix for
+4:2:0 or supplies BGRA for 4:4:4, tagging each surface with the corresponding
+color metadata. VideoToolbox hardware-encodes one 640 × 320 keyframe per case.
+
+ffprobe checks the VUI and FFmpeg decodes Y′CbCr. The script applies the
+inverse matrix, samples the center pixel of each patch and compares its RGB
+values with the original chart. Each mean covers 96 channel values in 8-bit
+code units.
+
+| Codec | Mean absolute error, BT.709 → sRGB | Maximum error, BT.709 → sRGB |
+| --- | --- | --- |
+| HEVC 4:2:0 | 5.833 → 0.302 | 13 → 1 |
+| H.264 4:2:0 | 5.833 → 0.302 | 13 → 1 |
+| HEVC 4:4:4 | 5.885 → 0.292 | 13 → 2 |
+
+For example, the BT.709 conversion mapped gray RGB (16, 16, 16) to
+(28, 28, 28). The sRGB path preserved (16, 16, 16).
+
+The chart isolates color conversion and the bitstream. It bypasses live
+capture, the Windows client and physical displays. Panel calibration, display
+profiles, system conversions, True Tone and HDR can all affect actual colors.
+This mode cannot fully reproduce colors outside sRGB. Sampling patch centers
+also misses chroma loss at the edges of colored text in 4:2:0.
+
+The profile is selected at startup. It adds no CPU pixel readback or copy
+and leaves the frame rate, bitrate and queue limits unchanged. The effect on
+ScreenCaptureKit's internal conversion time on a real desktop remains unknown.
+The earlier capture and throughput measurements predate the switch to sRGB.
+
+## Encoder throughput
+
+These results measure **HEVC 4:2:0 encoding only**. Each row represents one
+10-second run from a cold start. Triples follow left / center / right order.
+The independent sessions use 1920 × 1080, 1920 × 1080 and 1080 × 1920
+respectively. The two packed runs feed one 5760 × 1080 synthetic image to a
+single encoder. They create no combined virtual display.
+
+| Requested FPS | Target Mbps | Encoded FPS | Mean ms | p95 ms | Skips before VT |
+| --- | --- | --- | --- | --- | --- |
+| [60 / 120 / 60](results/hevc-base.csv) | 30 / 60 / 30 | 59.9 / 119.6 / 59.9 | 3.87 / 5.67 / 9.34 | 5.04 / 8.53 / 12.09 | 1 / 4 / 1 |
+| [90 / 90 / 90](results/hevc-90.csv) | 40 / 60 / 40 | 89.8 / 89.8 / 88.8 | 5.79 / 8.52 / 11.31 | 14.51 / 18.04 / 21.18 | 2 / 2 / 12 |
+| [120 / 120 / 120](results/hevc-balanced.csv) | 50 / 80 / 50 | 115.3 / 108.1 / 101.0 | 9.65 / 11.98 / 14.20 | 16.74 / 19.08 / 20.87 | 47 / 119 / 190 |
+| [144 / 240 / 144](results/hevc-target.csv) | 60 / 120 / 60 | 110.7 / 115.9 / 97.2 | 14.00 / 14.86 / 16.40 | 20.14 / 21.23 / 21.70 | 333 / 1,241 / 468 |
+| [Packed 90](results/hevc-packed90.csv) | 150 | 89.8 | 9.22 | 11.67 | 2 |
+| [Packed 120](results/hevc-packed120.csv) | 150 | 113.8 | 10.68 | 18.26 | 62 |
+
+### What the benchmark measures
+
+The benchmark prepares 12 IOSurface-backed NV12 frames per track before the
+timed interval. Cycling through them moves a high-contrast pattern. For the
+packed runs it combines three patterns in advance, rotating the portrait
+pattern 90° clockwise. The timing excludes capture, composition, rotation, GPU
+readback, transport, decoding and presentation. Packing would also require a
+shared frame cadence, client-side separation and decoder support for a width
+of 5760 pixels. These results cannot establish an end-to-end latency advantage.
+Real desktops change at different rates and can produce very different loads.
+
+The scheduler uses a monotonic clock. For simultaneous deadlines it submits
+tracks in display order, which can favor the left screen. Latency runs from
+submission to entry into the VideoToolbox output callback. It includes waiting
+inside VideoToolbox and excludes Annex B packaging. FPS is the number of frames
+delivered after draining the encoder divided by the submission window duration.
+
+The last column adds `busy_skips` (both encoder slots occupied) and `late_skips`
+(missed scheduling deadlines). VideoToolbox encoded every accepted frame in
+all six runs, with `vt_drops=0`. Live capture also retains the latest surface
+while a slot is unavailable. The `actual_mbps` column in each CSV reports the
+measured mean compressed bitrate, which can differ from the requested value.
+
+In the [original runs](results/original/), the same three patterns were
+encoded without the speed preference or the bitrate burst limit. At
+60 / 120 / 60, the center averaged 112.9 FPS and 12.16 ms. After requesting
+`PrioritizeEncodingSpeedOverQuality` and a one-second `DataRateLimits` budget
+of 1.5 times the nominal bitrate, it reached 119.6 FPS and 5.67 ms. The
+visual tradeoff needs a client-side comparison. Run-to-run variance and
+thermal effects were not measured. The 144 / 240 / 144 target was missed.
+The 90 / 90 / 90 run came close to the requested frame counts, with a
+right-screen p95 of 21.18 ms.
+
+## Implementation notes
+
+The reference implementation was
+[Sunshine 2ad5224a](https://github.com/LizardByte/Sunshine/tree/2ad5224a79f5c89a9ca064d0c4a75efe81474338)
+under GPLv3. Its asynchronous path in `src/video.cpp` selects one `disp` from
+the first context. `src/platform/macos/sc_capture.mm` uses ScreenCaptureKit
+and retains the latest frame. `vt_encoder.mm` uses VideoToolbox directly,
+bounds the queue, emits Annex B and rejects AV1. The Wireless Dock module
+uses Objective-C++ with ARC, maintains separate bounded queues for each role
+and sends compressed data to the session manager independently of any global
+display selector. The module is licensed under GPL-3.0-only.
+
+[ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos)
+supplies an IOSurface-backed `CVPixelBuffer`. The host passes it directly to
+VideoToolbox without reading pixels on the CPU. Apple may perform internal
+conversions, especially from BGRA to Main444. Each `SCStream` has a queue
+depth of six. At most two frames are in flight to the encoder. Repeated idle
+updates are skipped. The latest retained image can satisfy a keyframe request
+on a static desktop. There is no dirty-rectangle transport, extra Metal
+compositor or HDR path.
+
+The module [requires hardware encoding](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_requirehardwareacceleratedvideoencoder)
+and checks the encoder's hardware status before sending frames. H.264 and
+HEVC keyframes carry SPS and PPS parameter sets. HEVC also carries VPS.
+The default keyframe interval is twice the nominal FPS in frames, so an idle
+desktop may go longer than two seconds between keyframes. Apple's dedicated
+low-latency mode uses an infinite GOP and skips that interval setting.
+HEVC Main444 requires `yuv444` and is incompatible with the dedicated mode.
+
+System audio runs on its own serial queue. The host converts PCM to interleaved
+48 kHz stereo S16, excludes audio from the current process and leaves the
+microphone unused. Both tracks use host-clock timestamps in microseconds.
+
+The video, audio and error callbacks can run concurrently. Buffers remain
+valid only until the callback returns. Hand data off promptly, copy anything
+needed later, and handle lifecycle operations and bitrate changes outside
+callbacks. Read cumulative counters before stopping the stream. Compute rates
+from counter deltas. `dropped` combines superseded pending frames with encoder
+drops. Capture latency uses valid `SCStreamFrameInfoDisplayTime` samples only.
+When `capture_samples` is zero, capture latency is unavailable.

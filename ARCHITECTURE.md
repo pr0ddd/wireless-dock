@@ -1,131 +1,213 @@
-# Wireless Dock · решение для первого прототипа
+# Wireless Dock architecture
 
-Цель — одна пара процессов и одно доверенное соединение управления. У каждого
-монитора собственный источник, кодировщик, транспорт, декодер и окно. Одна
-сессия захватывает звук, все окна отправляют события одному обработчику.
-Установленные Sunshine, Moonlight и их каталоги данных не участвуют.
+Wireless Dock runs one host process on macOS and one client process on Windows.
+A single pairing covers the whole desk. Each enabled Windows output gets an
+independent macOS display, capture stream, encoder, video connection, decoder
+and presentation window. The displays share one input handler and one audio
+stream. A separate settings connection lets the Mac control the PC while
+streaming is stopped.
 
-## Что удалось установить по исходникам
+The build targets are `WirelessDockHost` and `WirelessDockClient`. They use
+code from the local forks and keep their settings separate from installed
+Sunshine and Moonlight applications. See the [build instructions](README.md#building-from-source)
+and the [upstream Sunshine build check](docs/upstream-sunshine.md).
 
-* [Sunshine](https://github.com/SunshineStream/Sunshine) переехал с LizardByte.
-  В src/nvhttp.cpp лежат авторизация сертификатов, map_id_sess и обработка PIN.
-  В src/rtsp.cpp сервер хранит launch_event и набор сессий, через SETUP и ANNOUNCE
-  согласует каналы и один формат видео. В src/stream.cpp есть session_t, общий
-  broadcast_ctx_t, каналы UDP/RTP с FEC и управление ENet. src/video.cpp
-  запускает захват, выбирает дисплей и заводит encoder session. Группа в
-  video_capture_groups.h индексируется указателем на encoder, а переключение
-  дисплея общее. Три одинаковых backend не дают три независимых рабочих стола.
-  На Mac ключевые файлы — platform/macos/{display.mm,sc_capture.mm,vt_encoder.mm}.
-* [Sunshine-multi](https://github.com/BYXY01/Sunshine-multi) 94ea636 использует
-  группы захвата окон, session_key и appid, опционально RTSP-порт на группу.
-  docs/session_groups.md и src/session_group.cpp описывают задачу изоляции окон.
-  Для Dock важен выбор **дисплея** в пределах единой авторизованной сессии.
-* [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt) создаёт SDL-окно
-  в app/streaming/session.cpp. s_ActiveSessionSemaphore(1) и s_ActiveSession
-  направляют callback в одну сессию. Открытые запросы [1904](https://github.com/moonlight-stream/moonlight-qt/issues/1904),
-  [2082](https://github.com/moonlight-stream/moonlight-qt/issues/2082) и
-  [1050](https://github.com/moonlight-stream/moonlight-qt/issues/1050) касаются
-  нескольких окон, перетаскивания и фокуса. При поиске открытых issues и PR
-  по заголовкам multi-monitor, multi-display и multiple monitors в трёх проектах
-  готовой комбинации для Mac и Windows не обнаружено. Это ограниченный поиск.
-* [common-c](https://github.com/moonlight-stream/moonlight-common-c) в Connection.c
-  использует stage, StreamConfig, RemoteAddr, порты, VideoCallbacks и AudioCallbacks
-  уровня процесса. ControlStream.c хранит статические ENet peer, потоки и очереди.
-  VideoStream.c и VideoDepacketizer.c имеют общее состояние приёма и сборки кадров.
-  Несколько вызовов LiStartConnection конфликтуют. Контексты FFmpeg и VideoToolbox
-  можно размножить независимо. У Pairing.c уже есть отдельный PAIRING_CONTEXT.
-* [BetterDisplay](https://github.com/waydabber/BetterDisplay),
-  [DeskPad](https://github.com/Stengo/DeskPad) и [vdisplay](https://github.com/pacifistazero/vdisplay)
-  изучены как альтернативы управления экранами. Подробности и ограничения
-  приватного ABI собраны в mac-host/displays. Пользовательские настройки этих
-  приложений не импортируются.
+## Why each display has its own pipeline
 
-## Выбор
+The upstream review identified three places where streams would share state.
 
-1. Расширение RTSP/SDP и RTP на несколько tracks сохранит UDP/FEC, но потребует
-   сквозной переделки глобальных очередей, таймеров, статистики и обратных вызовов.
-2. Отдельные конвейеры под управлением одного Session Manager позволяют начать
-   с явных контекстов и проверить пределы M4 без дублирования ввода и аудио.
-3. Worker-процессы сохраняют однопоточные компоненты, добавляют IPC, отдельное
-   управление фокусом и риск дублирования ввода. Оставлены как запасной вариант.
+- [Sunshine](https://github.com/SunshineStream/Sunshine), formerly under
+  [LizardByte](https://github.com/LizardByte/Sunshine), handles certificates,
+  PIN pairing and `map_id_sess` in `src/nvhttp.cpp`. The RTSP server in
+  `src/rtsp.cpp` tracks `launch_event` and active sessions. `SETUP` and
+  `ANNOUNCE` negotiate channels and a video format. In `src/stream.cpp`,
+  `session_t` uses a shared `broadcast_ctx_t`, UDP/RTP with forward error
+  correction (FEC), and ENet control. `src/video.cpp` selects a display and
+  creates an encoder session. The capture groups in `src/video_capture_groups.h`
+  are keyed by encoder pointer and share display switching. Reusing the same
+  encoder backend therefore gives no independent display selection. The Mac
+  implementation lives in `src/platform/macos/{display.mm,sc_capture.mm,vt_encoder.mm}`.
+- [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt) creates the
+  SDL streaming window in `app/streaming/session.cpp`. Its
+  `s_ActiveSessionSemaphore(1)` serializes sessions and `s_ActiveSession`
+  routes callbacks to one session. Issues [#1904](https://github.com/moonlight-stream/moonlight-qt/issues/1904),
+  [#2082](https://github.com/moonlight-stream/moonlight-qt/issues/2082) and
+  [#1050](https://github.com/moonlight-stream/moonlight-qt/issues/1050) cover
+  multiple windows, dragging and focus.
+- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c)
+  keeps `stage`, `StreamConfig`, `RemoteAddr`, ports, `VideoCallbacks` and
+  `AudioCallbacks` at process scope in `src/Connection.c`. `ControlStream.c`
+  has static ENet peer, thread and queue state. `VideoStream.c` and
+  `VideoDepacketizer.c` share frame reception and assembly state. Concurrent
+  calls to `LiStartConnection` would interfere. Pairing already has a separate
+  `PAIRING_CONTEXT` in `Pairing.c`.
 
-Выбран вариант 2. Отдельные цели сборки в локальных форках используют штатный
-обмен Sunshine и Moonlight при сопряжении, поверх него отдельный протокол WD1.
-Он несовместим с обычным Moonlight. Первый транспорт — независимые TCP/TLS 1.3
-с TCP_NODELAY на одном порту, по одному соединению на видео плюс общее управление
-и PCM. На чистом Ethernet это позволяет измерить конвейер. Повторная передача TCP
-может задержать целый поток на Wi-Fi. Сравнение с UDP/FEC требует измерений.
-Не переносим оценки задержки GameStream на WD1. Сессия разрешает медиасоединения
-только с сертификатом управляющего клиента и одноразовым идентификатором сессии.
-В начале сопряжения TLS-сертификаты предварительные. До завершения штатного PIN
-доступ к дисплеям, звуку и вводу закрыт. После сопряжения проверяем точное совпадение.
-LAN discovery лишь подсказывает адрес. UPnP и облачных ретрансляторов нет.
+[Sunshine-multi](https://github.com/BYXY01/Sunshine-multi) at `94ea636`
+groups captured windows by `session_key` and `appid`, with an optional RTSP
+port per group. See its `docs/session_groups.md` and `src/session_group.cpp`.
+Wireless Dock needs independent **displays** inside a single authorized session.
+The initial review also searched open issue and pull request titles in the
+three upstream projects for “multi-monitor”, “multi-display” and “multiple
+monitors”. That limited search found no complete Mac-to-Windows implementation.
 
-## Смена основного экрана и качество
+| Approach | Main trade-off |
+| --- | --- |
+| Extend RTSP/SDP and RTP to multiple video tracks | Retains UDP/FEC but requires changes to global queues, timers, statistics and callbacks throughout the stack. |
+| **Use one session manager with independent pipelines** | Gives each track its own VideoToolbox and FFmpeg contexts while keeping audio, input and pairing shared. Requires a Dock-aware client and host. |
+| Isolate single-stream components in worker processes | Reuses existing components but adds interprocess communication, focus coordination and the risk of duplicate input. This remains a fallback. |
 
-При согласовании клиент передаёт флаг `liveLayout`. Если единственное изменение
-состава экранов — появление или исчезновение встроенной панели, хост проверяет
-UUID, ID и режим каждого виртуального экрана. Он повторно размещает те же
-дисплеи относительно нового начала координат и отправляет смещение центра и
-размер встроенной панели в `WD_STATS.layout`. Клиент обновляет абсолютные
-координаты ввода и схему в окне. При замене устройства остаётся обычное
-восстановление сеанса. Дополнительные переходы с трекпада активны только во
-время работы хоста со своими дисплеями и основным встроенным экраном.
+## Connections and session lifecycle
 
-Параметры `yuv444` и `hidpi` запрашиваются отдельно для каждого потока.
-Старые профили получают false для обоих. Если запрошен один из этих режимов,
-клиент требует `textModesVersion=1` в WD_READY. Для 4:4:4 используется HEVC,
-хост проверяет формат кодировщика, клиент — формат аппаратной поверхности.
-При HiDPI размеры логических экранов и потока прежние, увеличивается только
-размер растровой поверхности macOS перед захватом.
+The chosen design uses the Gen 7 Sunshine/Moonlight pairing exchange inside
+a Dock-specific protocol called **WD01**. Stock Moonlight cannot open a WD01
+stream. The transport is in [shared/transport.cpp](shared/transport.cpp).
+The wire header and record checks are in the common-c fork under
+`src/DockWire.h` and `src/DockWire.c`.
 
-## Панель на Mac и агент в трее
+1. **Find the host.** The Mac listens on port 49829 by default. Windows can
+   use a configured address or broadcast `WD01?` over IPv4 on Ethernet or
+   Wi-Fi. The Mac replies with `WD01!` and its certificate fingerprint.
+   Discovery supplies an address hint. Authorization happens over TLS. The
+   Dock uses no cloud relay or automatic router port forwarding.
+2. **Pair or resume.** Both peers present certificates over TLS 1.3 or later.
+   New certificates remain provisional during explicit PIN pairing. The
+   client uses common-c's `LiNextPairingStep` and the host uses the Sunshine
+   adapter in `src/dock/pairing/server.cpp`. Screen, audio and input access
+   stay closed until pairing succeeds. Later connections check the stored
+   certificate fingerprints. The [pairing module](shared/pairing/README.md)
+   stores private identities in the macOS Keychain or under Windows DPAPI.
+3. **Negotiate.** The client sends `WD_START` with the enabled tracks. The
+   host checks the layout, screen recording permission and hardware encoder
+   support. `WD_READY` returns the negotiated configuration and a fresh
+   16-byte session token.
+4. **Bind the video tracks.** Each video connection sends `WD_BIND` with
+   its track index and the session token. The host checks that the peer
+   certificate matches the control connection and that the track is still
+   free. Once every track has bound, the host clears the token and starts
+   capture. `WD_PLAY` signals successful startup.
+5. **Stream and stop.** Each video track has its own TCP/TLS connection
+   with `TCP_NODELAY`. Input, statistics and stereo 48 kHz, 16-bit PCM share
+   the session control connection. Only the `center` capture requests audio.
+   On teardown the host releases input and stops capture before releasing
+   the displays. A recoverable interruption can retain displays for the
+   paired client during a configurable grace period of 0–120 seconds.
 
-Агент с ключом `--tray` обнаруживает ранее сопряжённый Mac и устанавливает
-отдельное соединение TLS с тем же портом. С обеих сторон сверяется сертификат
-сохранённой пары. После согласования `panel-v1` этот канал принимает только
-проверки связи и сообщения WD_PANEL до 1 МиБ. Канал работает независимо
-от видео. Команда из интерфейса Mac запускает обычное подключение
-с повторной проверкой сертификатов. Отзыв доверия закрывает оба соединения.
+Each WD01 record has a 24-byte big-endian header. The one-byte track field
+can address indices 0–255. The number of simultaneous streams a machine
+can sustain depends on its hardware and workload. One video record carries
+one access unit of up to 8 MiB. JSON
+records for startup, negotiation, statistics and settings allow up to 1 MiB.
 
-Число выходов определяется по списку QScreen. Профиль хранит локальную историю
-раскладок. Серийный номер используется для привязки, только если он уникален.
-Медиаиндекс WD01 занимает один байт. Роль center задаёт начало координат,
-остальные роли получают собственные идентификаторы виртуальных дисплеев.
-Во время сеанса Windows помечает каждое окно как полноэкранное. При смене
-фокуса приоритет группы окон сбрасывается, параметры панели задач не меняются.
+Separate TCP connections isolate video backlogs. Retransmission can still
+delay later frames on the same connection, especially on Wi-Fi. When a
+send queue exceeds its limit, the host drops frames and requests a keyframe
+before resuming that track. A UDP/FEC comparison would require a separate
+benchmark. See the [Dock measurements](benchmarks/README.md) for results
+specific to this transport.
 
-В WD_STATS для каждого потока есть частота передачи tx и накопительные
-счётчики dropSources. Клиент сопоставляет последовательные отчёты и отдельно
-считает пропуски на этапе декодирования и вывода. Переполнение очереди
-отправки не доказывает потерю пакетов.
+## Display mapping, capture and presentation
 
-Windows хранит активный профиль. Панель Mac получает только параметры
-видео и аудио, размеры, сведения о физических выходах и текущие показания
-яркости. Смена адреса хоста, локальные горячие клавиши и параметры доступа
-к вводу исключены из удалённого применения. Перед записью проверяются
-актуальность версии, структура запроса, привязки и геометрия. Изменение
-яркости не инвалидирует черновик. Окно на Mac ждёт подтверждения записи
-от ПК, после чего при необходимости обновляются медийные соединения.
-В обеих частях используется общая реализация в shared/panel_bridge.cpp.
+Windows enumerates `QScreen` outputs in desktop order and remembers layouts
+for different sets of displays. Manual bindings use a serial number only
+when it uniquely identifies a monitor. The client rejects ambiguous or
+duplicate output assignments. The `center` role anchors the streamed group
+at (0, 0). Other roles include `left`, `right` and numbered displays.
+The Mac assigns each role a distinct virtual display product ID and serial
+number and resolves the current CoreGraphics display ID at runtime.
 
-## Регулировка яркости
+The [display manager](mac-host/displays/README.md) probes the private
+`CGVirtualDisplay` API at runtime. The review also covered
+[BetterDisplay](https://github.com/waydabber/BetterDisplay),
+[DeskPad](https://github.com/Stengo/DeskPad) and
+[vdisplay](https://github.com/pacifistazero/vdisplay). BetterDisplay is an
+optional, separately installed backend. Dock does not import these apps'
+settings.
 
-Управление подсветкой согласуется отдельно через brightnessRequest в WD_START
-и brightnessVersion в WD_READY. После проверки DDC/CI клиент отправляет
-WD_BRIGHTNESS_STATE по каналу управления, по одному байту на выбранный трек
-(0–100 или 255 для недоступного выхода). Кнопки яркости обрабатываются при
-явном включении на Mac и только в авторизованном сеансе с поддерживаемыми
-экранами. В активном окне проверяются координаты и размер. На ПК отправляется
-лишь направление шага WD_BRIGHTNESS_STEP и индекс трека.
+When the MacBook display is active, it stays primary. The host translates
+the group coordinates into Quartz coordinates. With `liveLayout` enabled,
+the native backend can handle the built-in panel appearing or disappearing
+without recreating the virtual screens. It verifies each device's identity
+and mode, reapplies placement, and reports the new center offset and panel
+dimensions in `WD_STATS.layout`. The client updates absolute input mapping
+and the editor. Other topology changes can require session recovery. Optional
+trackpad edge transitions operate only during an authorized session with
+Dock-managed native displays and the built-in panel as primary.
 
-Состояние и команды DDC/CI обслуживает рабочий поток на ПК. Хост не может
-передать произвольный VCP-код. Аппаратные запросы ограничены яркостью выбранных
-мониторов. Кнопки и программный ввод с ПК на Mac включаются независимо.
+[ScreenCaptureKit and VideoToolbox](mac-host/capture/README.md) handle capture
+and hardware encoding. The codec is selected for the session. Frame rate,
+bitrate, chroma and scaling are per track. Automatic selection prefers HEVC
+and can use H.264 when HEVC is unavailable. An explicit AV1 request requires
+a hardware encoder. The [M4 Pro probe](mac-host/capture/results/preflight.txt)
+confirmed hardware AV1 decoding but could not create an AV1 hardware encoder.
+There is no software encoding fallback.
 
-## Лицензии
+- `yuv444` requests HEVC 4:4:4. The host checks the encoded format and the
+  client checks the hardware decode surface.
+- `hidpi` doubles the width and height of the macOS backing surface.
+  ScreenCaptureKit scales it to the requested stream resolution. Logical
+  display dimensions and input coordinates stay the same.
+- Both flags default to false for older profiles. When either is requested,
+  the client requires `textModesVersion=1` in `WD_READY`. The editor shows
+  the running host format separately from pending changes.
 
-Все три базовых репозитория содержат GNU GPL v3. Локальные изменения под GPL-3.0-only.
-Сохраняем исходники и уведомления. Для дистрибуции нужны соответствующий исходный
-код, тексты лицензий и проверка состава поставляемых Qt, OpenSSL, FFmpeg и кодеков.
-BetterDisplay — отдельно установленная программа, её бинарники не распространяются.
+On Windows, each track has a hardware decoder and a fullscreen window.
+D3D11 handles rotation, accounting for an output that Windows already treats
+as portrait. The same transform is used for input. The client marks windows
+as fullscreen for Explorer. In interactive mode, companion windows keep
+priority while the stream has focus. View-only sessions can start with
+Windows in the background. Their windows stay above the taskbar until the
+user hides or disconnects them. The client checks for a taskbar covering
+an edge and hides the Windows pointer only over a stream window.
+It leaves Explorer settings unchanged.
+
+## Mac editor and Windows tray agent
+
+After pairing, `--tray` starts the Windows client without an editor window.
+It opens a separate TLS connection to the same Mac listener. Both endpoints
+check the paired certificate. After the `panel-v1` handshake, this connection
+carries only heartbeats and `WD_PANEL` messages. It can stay open with video
+disconnected. **Connect** starts a separate streaming session and verifies
+the peer again. Revoking trust on the host closes both connections.
+
+Windows owns the active profile. The [panel bridge](shared/panel_bridge.cpp)
+sends the Mac the profile name, display geometry, video and audio options,
+physical outputs and brightness readings. Host addresses, local shortcuts
+and input permissions stay on the PC. Before saving, the PC checks the
+revision, allowed fields, device bindings and layout. Brightness changes
+leave the revision unchanged. The Mac keeps its draft until the PC confirms
+the save. Bitrate-only edits use `WD_RATE` on the active session. Changes to
+the display configuration can restart streaming.
+
+### Brightness
+
+Windows queries DDC/CI on a worker thread. The editor slider sends a brightness
+percentage for the selected, supported output. This takes effect independently
+of profile edits.
+
+Mac brightness keys require a separate opt-in and an authorized stream.
+The peers negotiate `brightnessRequest` in `WD_START` and `brightnessVersion`
+in `WD_READY`. The client reports one byte per track in
+`WD_BRIGHTNESS_STATE`, with values 0–100 or 255 for an unavailable output.
+The host uses the focused window's position and size to identify the display.
+`WD_BRIGHTNESS_STEP` carries only the track index and step direction.
+The interface exposes brightness only. It accepts no arbitrary Virtual
+Control Panel (VCP) codes.
+Remote keyboard and mouse injection have a separate permission check.
+
+### Reading the statistics
+
+Each track's `WD_STATS` includes the send rate `tx` and cumulative
+`dropSources` counters for capture replacement, encoder drops, handoff,
+send backlog and waiting for a keyframe. The client compares successive
+reports and separately counts decoder queue drops and presentation
+replacements. A full local send queue does not establish network packet
+loss. The client reports measured round-trip time and leaves packet loss
+and end-to-end latency unavailable.
+
+## Licensing
+
+The three upstream repositories include the GNU GPL v3. Dock changes use
+`GPL-3.0-only`. Preserve source and copyright notices. Before distributing
+a build, prepare the corresponding source and license texts and review the
+specific Qt, OpenSSL, FFmpeg and codec components included in that build.
+Wireless Dock does not bundle BetterDisplay binaries.

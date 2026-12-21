@@ -1,218 +1,241 @@
-# Общий ввод Wireless Dock
+# Wireless Dock input
 
-Код модуля распространяется под GPL-3.0-only. Перед реализацией проверены
-[лицензия Sunshine](../../sunshine/LICENSE), [лицензия Moonlight Qt](../../moonlight-qt/LICENSE)
-и их обработчики ввода. В Sunshine 2ad5224a на macOS движение обрабатывают
-`src/input.cpp` и `src/platform/virtualhid_input.cpp` через viewport из
-`touch_port_t`. В Moonlight Qt 55b2e2e8 обработчики
-`app/streaming/input/{mouse,keyboard,input}.cpp` привязаны к SDL-окну,
-нормализуют координаты по видимой части видео, объединяют соседние движения
-и отпускают клавиши при потере фокуса. Для нескольких окон эти операции
-выполняет один `wd::input::Client` на сессию. Код использует Qt, Win32 и
-CoreGraphics. Отдельный драйвер для мыши или клавиатуры не устанавливается.
+One `wd::input::Client` handles every video window in a session. The Mac host
+receives a single ordered stream of input events. Moving between monitors keeps
+held keys and mouse buttons down. The module uses Qt, Win32 and CoreGraphics
+and installs no keyboard or mouse driver.
 
-## Переходы с физического трекпада MacBook
+The code is licensed under GPL-3.0-only. See the [Sunshine license](https://github.com/SunshineStream/Sunshine/blob/2ad5224a79f5c89a9ca064d0c4a75efe81474338/LICENSE)
+and [Moonlight Qt license](https://github.com/moonlight-stream/moonlight-qt/blob/55b2e2e8f5c73b51aef77300d597e205bddaceda/LICENSE). In Sunshine `2ad5224a`,
+`src/input.cpp` and `src/platform/virtualhid_input.cpp` map macOS pointer motion
+through the viewport in `touch_port_t`. In Moonlight Qt `55b2e2e8`, the handlers
+in `app/streaming/input/{mouse,keyboard,input}.cpp` map coordinates to the visible
+video area of an SDL window, combine consecutive movements and release keys
+when the window loses focus. Wireless Dock tracks focus across the whole group.
 
-Если экран ноутбука расположен под центральным LG, ведите курсор к левому
-или правому краю MacBook. Курсор попадёт на соответствующий LG примерно на
-той же относительной высоте. Верхний край MacBook ведёт на центральный экран.
-На боковых кромках у углов оставлено по 12 точек для штатных жестов.
+## Using the MacBook trackpad
 
-Для возврата с правого вертикального LG двигайтесь влево через свободный
-участок ниже центрального экрана. С левого LG двигайтесь **вниз** через
-правую часть нижней кромки, в пределах 320 точек от правого края.
-Вся общая граница с центральным монитором остаётся доступной.
+With the MacBook below the center monitor, move the pointer to either side of
+the laptop screen to reach a side monitor at roughly the same relative height.
+Move up to reach the center monitor. The first and last 12 points of each
+vertical edge stay available for native corner gestures.
 
-На Mac класс [EdgeBridge](include/wd/edges.hpp) работает независимо от
-удалённого управления, в том числе в режиме просмотра. В потоке Qt вызовите
-`configure(mac, left, right, center)` с актуальными прямоугольниками
-CGDisplayBounds в точках. Пустой прямоугольник ноутбука отключает оба маршрута,
-пустой боковой прямоугольник отключает только его маршрут. При смене экранов
-передайте обновлённую геометрию, при отключении вызовите `stop()`.
+In the original three-LG layout, there are two shortcuts back to the laptop.
 
-В активном режиме таймер опрашивает текущую позицию каждые 8 мс, после 350 мс
-покоя интервал увеличивается до 32 мс. Это настройки таймера, фактическое
-время зависит от очереди Qt. Переход срабатывает на движение к краю.
-При включении функции с курсором, уже стоящим на границе, сначала сдвиньте
-его внутрь экрана. Перед переносом проверяются реальные границы экранов
-и отсутствие соседнего дисплея за краем. После перехода действует пауза 80 мс.
+- On the right portrait monitor, move left through the free part of the edge
+  below the center monitor.
+- On the left monitor, move **down** through the bottom edge within 320 points
+  of the right corner. The full shared edge with the center monitor stays open.
 
-Используется [CGWarpMouseCursorPosition](https://developer.apple.com/documentation/coregraphics/cgwarpmousecursorposition(_:)),
-который меняет позицию без генерации событий. Модуль не запрашивает доступ
-к клавиатуре и удалённому управлению, не устанавливает обработчики системного
-ввода и не передаёт координаты на ПК. Состояние кнопок остаётся под контролем
-macOS. При перетаскивании приложение может обновить окно только на следующем
-физическом движении трекпада. Тест `wd_edge_tests` проверяет математику
-переходов без перемещения настоящего курсора. Реальные переходы, включая
-перетаскивание и работу без прав «Универсальный доступ», требуют проверки
-в пользовательском сеансе macOS.
+[EdgeBridge](include/wd/edges.hpp) runs locally on the Mac and works in
+view-only mode. On the Qt main thread, call `configure(mac, areas, center)`
+with live `CGDisplayBounds` in points. Pass the built-in panel as `mac` and
+all streamed displays as `areas`. Pass the center display bounds if available.
+The original `configure(mac, left, right, center)` overload is still supported.
+An empty laptop rectangle disables the bridge. Update the geometry when the
+layout changes and call `stop()` on disconnect.
 
-## Штатные кнопки яркости Mac
+For stacked or additional displays, the bridge selects the closest eligible
+screen on the side where the pointer leaves the laptop. Selection depends on
+geometry and the exit point, regardless of track order or role name. Native
+crossings take priority. Before moving the pointer, the bridge checks the
+current display list, confirms both screen bounds and checks that no display
+occupies the next point beyond the edge.
 
-[BrightnessKeys](include/wd/brightness.hpp) включается отдельно от удалённого
-ввода. В главном потоке активного сеанса, после согласия пользователя,
-вызовите `start(adjust)`. При отключении функции или завершении сеанса нужен
-`stop()`. Обработчик получает +1 для увеличения и −1 для уменьшения яркости.
-Верните true, если шаг принят для внешнего экрана. При false macOS обрабатывает
-нажатие штатно. Обработчик вызывается синхронно и не должен ждать сети.
+The timer samples the pointer every 8 ms during motion and every 32 ms after
+350 ms of inactivity. Actual timing depends on the Qt event loop. A crossing
+requires movement toward the edge. If the pointer starts on the edge, move
+it inward first. An 80 ms delay after a crossing prevents immediate bounce-back.
 
-`focusedScreen(areas)` выбирает экран, на котором находится наибольшая
-часть активного окна. Передайте все прямоугольники CGDisplayBounds в точках,
-включая встроенный дисплей. При равной площади выбирается первый индекс.
-Если активное окно занимает преимущественно экран MacBook или функция вернула
-−1, обработчику следует вернуть false и оставить регулировку macOS.
+[CGWarpMouseCursorPosition](https://developer.apple.com/documentation/coregraphics/cgwarpmousecursorposition(_:))
+moves the cursor without generating input events. The bridge installs no event
+tap, requests no keyboard or remote control access and sends no coordinates
+to the PC. macOS retains the button state. During a drag, an application may
+wait for the next physical movement before updating its window.
 
-Функция получает PID [активного приложения](https://developer.apple.com/documentation/appkit/nsworkspace/frontmostapplication)
-и запрашивает через Accessibility только ссылку на его активное окно,
-положение и размер. Названия окон, полный список окон и содержимое экрана
-не запрашиваются. Запросы к приложению и окну делят бюджет 30 мс.
-`AXUIElementSetMessagingTimeout` применяется только к этим двум объектам.
-Это ограничение ожидания команд AX, фактическое время callback зависит
-от планировщика и служб macOS. При смене приложения, недоступном окне,
-отсутствии пересечения, ошибке или превышении бюджета результат равен −1.
+## Mac brightness keys
 
-Модуль проверяет уже выданное разрешение «Универсальный доступ» через
-`AXIsProcessTrusted()`. Если разрешения нет или macOS не создала
-[активный фильтр](https://developer.apple.com/documentation/coregraphics/cgeventtapoptions),
-`start` возвращает false. Модуль не открывает диалоги TCC и не меняет
-разрешения. При отключении фильтра системой он не перезапускается сам.
+[BrightnessKeys](include/wd/brightness.hpp) is independent of remote input.
+After the user opts in, call `start(adjust)` on the main thread during an
+active session. Call `stop()` when the user disables the feature or the session
+ends. The callback receives `+1` for brighter and `-1` for dimmer. Return
+`true` when an external display accepts the step, or `false` to let macOS
+handle it. The callback runs synchronously. Keep network waits out of it.
 
-Маска [CGEventTapCreate](https://developer.apple.com/documentation/coregraphics/cgevent/tapcreate(tap:place:options:eventsofinterest:callback:userinfo:))
-включает только системные события NX_SYSDEFINED. Обрабатываются исключительно
-коды NX_KEYTYPE_BRIGHTNESS_UP и NX_KEYTYPE_BRIGHTNESS_DOWN. Обычные события
-клавиатуры и мыши в маску не входят. Первичное нажатие с Command, Option,
-Control или Shift остаётся у macOS. Если верхний ряд работает как F1–F12,
-для кнопок яркости может понадобиться Fn. Модуль распознаёт повтор, поглощает
-отпускание обработанной кнопки и не записывает ввод.
+`focusedScreen(areas)` returns the index of the display containing the largest
+part of the focused window. Here `areas` must include **all active displays**,
+including the built-in panel and unrelated external monitors. Ties go to the
+first index. Match the result to a streamed display by its current display ID.
+Return `false` for the laptop, an unmanaged display or a result of `-1`.
 
-Тест `wd_brightness_tests` использует объекты NSEvent и CGEvent в памяти.
-Выбор экрана проверен на прямоугольниках четырёх дисплеев, включая окно
-на границе, частичное перекрытие, дробные координаты и пустые области.
-Тест не устанавливает фильтр, не читает реальные окна и не меняет яркость.
-Отдельно на рабочем Mac с разрешением Accessibility получены подтверждения
-изменений яркости активного LG. Совместимость с другими программами
-управления дисплеями требует отдельной проверки.
+The function reads the PID of the [frontmost application](https://developer.apple.com/documentation/appkit/nsworkspace/frontmostapplication)
+and uses Accessibility to request only its focused window, position and size.
+It does not request window titles, a window list or screen contents.
+The application and window queries share a 30 ms budget.
+`AXUIElementSetMessagingTimeout` applies only to those two objects. The scheduler
+and macOS services still affect total callback time. The function returns
+`-1` if the active application changes, the window is unavailable, no display
+intersects it, a query fails or the budget expires.
 
-## Встраивание
+`AXIsProcessTrusted()` checks existing Accessibility permission.
+`start` returns `false` if permission is missing or macOS cannot create the
+[active event filter](https://developer.apple.com/documentation/coregraphics/cgeventtapoptions).
+The module never prompts for or changes permissions. If macOS disables the
+filter, the module leaves it disabled.
 
-Публичный заголовок [wd/input.hpp](include/wd/input.hpp) подключается через
-CMake-цель `wd_input`. Оба конца должны последовательно обрабатывать события
-одной сессии.
+The [CGEventTapCreate](https://developer.apple.com/documentation/coregraphics/cgevent/tapcreate(tap:place:options:eventsofinterest:callback:userinfo:))
+mask selects only `NX_SYSDEFINED` events. The handler accepts only
+`NX_KEYTYPE_BRIGHTNESS_UP` and `NX_KEYTYPE_BRIGHTNESS_DOWN`. Ordinary keyboard
+and mouse events are outside the mask. Presses that begin with Command,
+Option, Control or Shift stay with macOS. If the top row defaults to F1–F12,
+hold Fn to use the brightness keys. The handler tracks repeats, consumes
+the release of a handled button and records no input.
 
-1. В GUI-потоке после создания QGuiApplication создать один Client с обработчиками
-   отправки и локальных команд. Обработчики должны жить до уничтожения Client.
-2. Передать `setScreens` список окон с действительными прямоугольниками
-   CGDisplayBounds в **points** и размерами кадра в **pixels**. На Mac передать
-   Host те же прямоугольники из локального менеджера дисплеев. Геометрия,
-   присланная клиентом, не определяет границы допустимого ввода.
-3. Только после проверки пары, разрешения управления и готовности видео вызвать
-   `setActive(true)`. В режиме просмотра его не включать. На Mac проверять
-   [CGPreflightPostEventAccess](https://developer.apple.com/documentation/coregraphics/cgpreflightposteventaccess())
-   через `Host::permitted()`. Разрешение «Универсальный доступ» пользователь выдаёт
-   приложению Mac в настройках системы. Модуль не вызывает диалог выдачи прав.
-4. Каждый буфер отправлять отдельным WD_INPUT на общем упорядоченном канале
-   управления. Разрешать `Host::handle` только после авторизации. Обработка
-   вернёт false для неверного пакета, недопустимой позиции, отсутствия разрешения
-   или ошибки создания CGEvent. При отключении вызывать `setActive(false)`
-   до закрытия канала и окон. На сервере всегда вызывать `releaseAll()` при
-   обрыве, тайм-ауте, завершении сессии или переходе в режим просмотра.
-5. При потере фокуса всеми окнами Client снимает захват и передаёт Reset.
-   Если установлена `onFocusLost`, он также деактивируется до явного включения.
-   Переход фокуса между двумя окнами того же сеанса сохраняет нажатия.
+## Integrating remote input
 
-Формат каждого события занимает 12 байт. Первый байт равен 1, второй задаёт вид
-события (0 сброс, 1 абсолютная позиция, 2 смещение, 3 кнопка, 4 прокрутка,
-5 клавиша). Далее идут байт кода и флаги (бит 0 нажатие, бит 1 автоповтор).
-Последние восемь байт содержат два знаковых int32 в сетевом порядке. Для
-относительного движения единица соответствует одному point, для колеса — пикселю.
-Дельты ограничены диапазоном от −32767 до 32767. Код кнопки равен 0 для левой,
-1 для правой, 2 для средней, 3 и 4 для дополнительных.
+Link the CMake target `wd_input` and include [wd/input.hpp](include/wd/input.hpp).
+Process events in order on both ends of each session.
 
-## Координаты и курсор
+1. Create one `Client` on the GUI thread after `QGuiApplication`. Keep the send
+   and local action callbacks alive for the lifetime of the client.
+2. Call `Client::setScreens` with one `Screen` per active stream. Each entry
+   contains the window, host bounds in CoreGraphics **points**, encoded frame
+   size in **pixels** and clockwise presentation rotation. Call
+   `Host::setScreens` with the corresponding streamed bounds from the local
+   Mac display manager. Only the host's own geometry authorizes pointer
+   positions. Refresh both lists when displays change.
+3. Call `setActive(true)` only after pairing, control authorization and video
+   startup. Leave it off in view-only mode. On the Mac, `Host::permitted()`
+   calls [CGPreflightPostEventAccess](https://developer.apple.com/documentation/coregraphics/cgpreflightposteventaccess()).
+   The user grants Accessibility permission to the Mac app in System Settings.
+   The module does not prompt for it.
+4. Send each buffer as a separate `WD_INPUT` message on the shared, ordered
+   control channel. Call `Host::handle` only for an authorized session.
+   It returns `false` for malformed packets, invalid positions, missing
+   permission or failure to create a `CGEvent`.
+5. Call `setActive(false)` before closing the channel or destroying the windows.
+   On the host, call `releaseAll()` on disconnect, timeout, session end or a
+   switch to view-only mode.
 
-Обе системы используют начало в верхнем левом углу. При разных масштабах Windows
-[Qt может показывать разрывы между экранами](https://doc.qt.io/qt-6/highdpi.html#device-independent-screen-geometry).
-В режиме Per-Monitor DPI Aware V2 берём Win32-позицию сообщения, переводим её в
-клиентские пиксели каждого окна через ScreenToClient и GetClientRect. Из
-полученного прямоугольника исключаем полосы вокруг видео, сохраняющего пропорции,
-и по каждой оси сопоставляем первый и последний пиксели с крайними точками
-соответствующего дисплея Mac. При перетаскивании окно исходного нажатия может
-сохранять Windows capture. Целевой экран всё равно выбирается по позиции
-курсора. Пересечение границы не генерирует отпускание кнопки. Вне доступных
-прямоугольников во время drag выбирается ближайшая точка.
+When all stream windows lose focus, the client releases capture and sends
+`Reset`. Installing `onFocusLost` also keeps input disabled until the next
+explicit `setActive(true)`. Focus changes within the session preserve held
+keys and buttons.
 
-### Поворот экрана без изменения настроек Windows
+### Event format
 
-Поле `Screen::clockwiseDegrees` задаёт тот же поворот видео, что и у декодера
-при выводе. Допустимы 0, 90, 180 и 270 градусов. Если Windows уже сообщает
-1080×1920, используйте 0. Для монитора с верхней кромкой слева, который Windows
-считает горизонтальным 1920×1080, задайте 90 и исходное видео 1080×1920.
-Сначала рассчитывается вписанный прямоугольник повёрнутого кадра. Затем из
-пикселей Windows восстанавливаются координаты исходного изображения.
-При совпадении размеров и повороте по часовой на 90° точка `(u, v)` соответствует
-`(v, 1919 − u)` внутри портретного экрана. Его физическая левая кромка
-проходит по верхнему ряду Windows. При начале экрана в `(1920, −416)` переход
-из `(1919, 540)` на один шаг вправо ведёт в `(1920, 540)` на Mac. Это
-пиксель `(963, 0)` окна Windows.
+Each event occupies 12 bytes. Absolute positions use the shared Mac desktop
+coordinate space. No per-display index is needed in an input event.
 
-Windows считает соседними вертикальные грани двух горизонтальных экранов.
-Поэтому при повороте хотя бы одного окна и активном управлении используются
-[перемещения физической мыши](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawmouse)
-в общей системе координат транслируемых дисплеев. Первое положение берётся
-из Windows с учётом обратного поворота. Далее клиент обновляет программную
-позицию курсора в точках CG и отправляет **абсолютные** координаты. Переход
-возможен через общую границу экранов. При движении выше или ниже прилегающего
-экрана курсор остаётся на краю. Смещение всех экранов относительно основного
-Mac не влияет на переходы. По умолчанию одно деление Raw Input соответствует
-одной точке CG. Ускорение указателя Windows к этим данным не применяется.
+| Byte offset | Meaning |
+| --- | --- |
+| 0 | Version 1 |
+| 1 | Kind — 0 reset, 1 absolute, 2 relative, 3 button, 4 wheel, 5 key |
+| 2 | Button number or Windows virtual key code |
+| 3 | Flags — bit 0 pressed, bit 1 autorepeat |
+| 4–7 | X, signed 32-bit integer in network byte order |
+| 8–11 | Y, signed 32-bit integer in network byte order |
 
-Локальная стрелка скрывается для всей повёрнутой группы. В профиле захвата Mac
-нужно включить курсор. Системное расположение и ориентация экранов сохраняются.
-На время управления применяется такое же [ограничение области указателя](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clipcursor),
-как в относительном режиме. При потере фокуса или отключении клиент снимает
-своё ограничение. Если Raw Input недоступен, сохраняется преобразование
-координат по фактическим окнам, но движение и переходы зависят от геометрии
-Windows. Этот путь рассчитан на обычную мышь с относительными отчётами,
-графические планшеты с абсолютными отчётами не проверялись.
+Relative motion uses points and wheel motion uses pixels. Deltas range from
+−32767 to 32767 per axis. Absolute coordinates can span the full layout,
+including origins at ±65535. Button codes are 0 for left, 1 for right,
+2 for middle and 3 or 4 for the extra buttons.
 
-В относительном режиме Windows используется [Raw Input](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputdevice)
-для мыши при активном окне. Соседние движения суммируются до таймера с интервалом
-1 мс или до первой кнопки, клавиши либо прокрутки. Этот интервал не гарантирует
-фактическую задержку. Если другой компонент процесса уже зарегистрировал мышь
-либо регистрация не удалась, используются разности оконных координат. В этом
-режиме курсор может упираться в границы экрана. На macOS для локальных проверок
-клиента используется тот же запасной путь.
+## Pointer coordinates and DPI
 
-По умолчанию в активном окне локальная стрелка скрыта, курсор попадает в захват
-Mac. Для локальной стрелки одновременно выключить захват курсора на Mac,
-включить `setLocalCursor(true)` и использовать абсолютный режим без поворота видео. Форма стрелки
-фиксирована. Синхронизации форм курсора и коррекции при независимых перемещениях
-курсора Mac пока нет. В относительном режиме курсор всегда должен идти в видео.
+Both platforms use a top-left origin. With mixed Windows scaling,
+[Qt can report gaps between displays](https://doc.qt.io/qt-6/highdpi.html#device-independent-screen-geometry).
+In Per-Monitor DPI Aware V2 mode the client reads the full desktop `POINT`
+with `GetCursorPos`. This avoids the signed 16-bit limit of packed message
+coordinates. `ScreenToClient` and `GetClientRect` give the physical position
+and size within each window.
 
-## Клавиатура
+The client excludes any bars around the aspect-fitted image. On each axis it
+maps the first and last video pixels to the extreme points of the Mac display.
+During a drag, Windows can keep mouse capture on the window where the press
+began. The pointer position still determines the target display. Crossing a
+boundary preserves the button state. A drag outside the video area clamps to
+the nearest available point.
 
-Используются физические клавиши ANSI, системная раскладка и сочетания Mac.
-Win соответствует Command, Alt соответствует Option, Ctrl соответствует Control.
-Пример переназначения в `setRemap` — `{{0x14, 0x5b}}` для дополнительной
-Command на Caps Lock. Это полезно, если Windows забирает сочетания с Win.
-Приоритеты ОС сохраняются. Модуль получает клавиатурные события только окон
-стрима и не устанавливает глобальный клавиатурный перехватчик.
+### Rotating the video without changing Windows settings
 
-`setHotkeys` принимает четыре последовательности Qt PortableText в порядке
-ToggleControl, ToggleConnection, ToggleStats, Settings. По умолчанию это
-Ctrl+Alt+F12, F11, F10 и F9 с теми же модификаторами. Можно назначить букву
-A–Z, цифру или F1–F24 с Ctrl, Shift либо Alt. На Windows используется
-[RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey).
-F12 зарезервирована Windows для отладчика. Для неё проверяется состояние
-только F12 и модификаторов с интервалом 16 мс. Очень короткое нажатие вне
-приложения может быть пропущено. Если нужна системная регистрация, назначить
-сочетание без F12. Список конфликтующих регистраций возвращает
-`hotkeyErrors()`. При конфликте сочетание обрабатывается в активном окне.
-На других платформах глобальной регистрации нет.
+Set `Screen::clockwiseDegrees` to the renderer's rotation of 0, 90, 180 or
+270 degrees. If Windows already reports 1080×1920, use 0. For a panel mounted
+with its top edge on the left that Windows still reports as 1920×1080, use
+90 with a 1080×1920 source.
 
-## Проверки
+The client fits the rotated frame into the window, then reverses the rotation
+to recover source coordinates. At native size with 90° clockwise rotation,
+Windows pixel `(u, v)` maps to portrait point `(v, 1919 − u)`. The top row
+of the Windows image forms the physical left edge. With the portrait screen
+at `(1920, −416)`, moving one point right from `(1919, 540)` reaches
+`(1920, 540)` on the Mac, or pixel `(963, 0)` in the Windows window.
 
-Из корня wireless-dock с установленным Qt 6.4 или новее можно выполнить
+Windows still treats both panels as landscape displays. If any window is
+rotated, the active client uses [physical mouse movement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawmouse)
+across the entire streamed layout. It initializes a software cursor from the
+Windows position after undoing rotation, updates it in CoreGraphics points
+and sends **absolute** coordinates. One raw count moves the cursor one point.
+Windows pointer acceleration does not apply.
+
+The software cursor and relative motion cross shared edges. A gap or a
+corner alone cannot connect two monitors. Motion along a blocked edge
+continues until the pointer reaches a shared section. Translating the whole
+layout relative to the primary Mac screen preserves these transitions.
+
+The client hides the local arrow across the rotated group. Enable cursor
+capture on the Mac. Windows keeps its existing display arrangement and
+orientation. The client temporarily [confines the pointer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clipcursor)
+as it does in relative mode, then removes its restriction on focus loss or
+disconnect. Without Raw Input, the inverse mapping still works within each
+window, but transitions depend on Windows desktop geometry. This path targets
+a mouse with relative reports. Tablets with absolute reports remain untested.
+
+### Relative motion and cursor visibility
+
+Windows relative mode uses foreground [Raw Input](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputdevice).
+The client combines consecutive movements until a 1 ms timer fires or a
+button, key or wheel event arrives. The timer interval does not guarantee
+latency. If another component of the process has registered the mouse or
+registration fails, the client uses differences between pointer positions.
+This fallback can stop at screen edges. Local macOS client tests use the same
+fallback.
+
+By default, the active window hides the local arrow and the video includes
+the Mac cursor. For a local arrow, disable cursor capture on the Mac, call
+`setLocalCursor(true)` and use absolute mode with no video rotation. The arrow
+shape is fixed. The client does not synchronize cursor shapes or compensate
+for independent pointer movement on the Mac. Relative mode always needs the
+cursor in the video.
+
+## Keyboard and shortcuts
+
+The client sends physical ANSI key positions. macOS applies its active layout
+and shortcuts. Win maps to Command, Alt to Option and Ctrl to Control.
+Use `setRemap({{0x14, 0x5b}})` to make Caps Lock an additional Command key
+when Windows reserves a Win shortcut. The client receives keyboard events
+from stream windows and installs no global keyboard hook.
+
+`setHotkeys` accepts four Qt PortableText sequences in the following order.
+
+| Action | Default shortcut |
+| --- | --- |
+| `ToggleControl` | Ctrl+Alt+F12 |
+| `ToggleConnection` | Ctrl+Alt+F11 |
+| `ToggleStats` | Ctrl+Alt+F10 |
+| `Settings` | Ctrl+Alt+F9 |
+
+Choose A–Z, a digit or F1–F24 with one or more of Ctrl, Shift and Alt.
+On Windows the client uses [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey).
+Windows reserves F12 for the debugger, so the client checks F12 and its
+modifiers every 16 ms. It may miss a very short press outside the app.
+Choose a shortcut without F12 for system registration. `hotkeyErrors()`
+lists registration conflicts. Conflicting shortcuts still work in an active
+stream window. Global registration is Windows-only.
+
+## Tests
+
+From the `wireless-dock` root, use Qt 6.4 or later for a standalone build.
 
 ```sh
 cmake -S shared/input -B build/input -DCMAKE_PREFIX_PATH=/opt/homebrew -DBUILD_TESTING=ON
@@ -220,28 +243,43 @@ cmake --build build/input --parallel
 ctest --test-dir build/input --output-on-failure
 ```
 
-Выполнено на macOS arm64 с Qt 6.11.1. Проверены сериализация и фильтрация
-пакетов, отрицательные координаты, портретный экран, различие points и pixels,
-обе оси прокрутки, drag, сброс и повторные нажатия. Qt offscreen проверяет
-события двух окон, remap, горячие клавиши и потерю фокуса. Тесты поворота
-проверяют четыре угла, поля, масштаб 150%, drag и 1080 точек общей границы
-в обе стороны с двумя разными началами координат. Отдельный тест
-создаёт настоящие CGEvent и проверяет их поля без вызова CGEventPost.
-Без доступа к WindowServer этот тест сообщает skipped. В графическом сеансе
-обе проверки прошли. Тесты не вводят текст и не перемещают реальный курсор.
+The following checks passed on macOS arm64 with Qt 6.11.1.
 
-На Windows и Mac с физическими устройствами ещё нужно проверить
+- `wd_input_tests` covers packet encoding and validation, negative coordinates,
+  points versus pixels, both scroll axes, drag, reset and repeats. Qt offscreen
+  exercises two windows, remapping, shortcuts and focus loss. Rotation tests
+  cover all corners, letterboxing, 150% scaling and all 1080 shared edge
+  positions in both directions with two desktop origins. Synthetic layouts
+  exercise 256 tracks, wide coordinates and movement around a gap.
+- `wd_edge_tests` checks the laptop shortcuts, stacked displays and native
+  crossings without moving the system cursor.
+- `wd_brightness_tests` uses in-memory `NSEvent` and `CGEvent` objects. It
+  checks partial overlaps, ties, fractional coordinates and empty regions,
+  including track index 255 and a separate built-in panel at index 256.
+  It installs no event filter, reads no live windows and changes no brightness.
+- `wd_input_cg_tests` creates real CoreGraphics event objects and inspects
+  their fields without calling `CGEventPost`. It passed in a graphical session
+  and reports a skip when WindowServer is unavailable.
 
-- при 90° переходы вправо и обратно по верхней, средней и нижней части общей
-  грани, удержание кнопки при этих переходах, отсутствие второго курсора и
-  снятие ограничения при Alt+Tab и Ctrl+Alt+F12
-- переходы при 100%, 125% и 150% на разных дисплеях, разные смещения портретного
-  монитора, выделение текста и drag окна через три дисплея
-- Ctrl+Space для смены источника ввода, если это назначено на Mac, русский
-  и английский набор, Command+C/V, Control+стрелки, Mission Control и Spaces
-- удержание клавиши и кнопки во время Alt+Tab, потери сети и закрытия клиента,
-  освобождение системного ограничения курсора в относительном режиме
-- глобальные сочетания из другой программы, конфликт регистрации, поведение
-  Win и Alt в Windows, Raw Input на частотах опроса 1000 Гц и выше
-- контрольную проверку фактической доставки CGEvent с выданным разрешением
-  и переход в режим просмотра при отзыве разрешения.
+The tests do not type text or move the real cursor. Synthetic display counts
+exercise the code paths only. Actual simultaneous streaming capacity depends
+on the hardware and operating system. A separate Mac session with Accessibility
+permission confirmed brightness changes on the active LG monitor.
+
+### Checks still needed on physical devices
+
+- Cross the top, middle and bottom of the 90° seam in both directions while
+  holding a mouse button. Check for a second cursor and verify that Alt+Tab
+  and Ctrl+Alt+F12 release pointer confinement.
+- Mix 100%, 125% and 150% scaling, change the portrait offset, select text and
+  drag a window across three monitors. Test the MacBook trackpad shortcuts
+  during a drag and without Accessibility permission.
+- Test Russian and English typing, Ctrl+Space if assigned to input switching,
+  Command+C/V, Control+arrow keys, Mission Control and Spaces.
+- Hold a key and a mouse button across Alt+Tab, network loss and client exit.
+  Verify pointer release in relative mode.
+- Test global shortcuts from another application, registration conflicts,
+  Windows handling of Win and Alt, and Raw Input at 1000 Hz or higher.
+- Confirm delivery of posted CoreGraphics events with permission granted and
+  the transition to view-only mode after revocation. Check brightness key
+  compatibility with other display management tools.

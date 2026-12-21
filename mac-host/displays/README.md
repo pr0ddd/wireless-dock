@@ -1,10 +1,15 @@
-# Виртуальные дисплеи macOS
+# Virtual displays on macOS
 
-Библиотека `wd_displays` на C++17 и Objective-C++ создаёт отдельный `CGVirtualDisplay` для каждой роли. Для управления достаточно Foundation, CoreGraphics и ColorSync. Окон предпросмотра, драйверов и запроса доступа к записи экрана здесь нет. Захват через ScreenCaptureKit запускает хост после авторизации.
+`wd_displays` creates one independent `CGVirtualDisplay` per display role. The
+library uses C++17, Objective-C++, Foundation, CoreGraphics and ColorSync. It
+runs without a preview window or an extra display driver. The host starts
+[ScreenCaptureKit capture](../capture/README.md) separately after authorization.
+Managing displays does not request Screen Recording permission.
 
-## Сборка и безопасная проверка
+## Build and inspect
 
-Запуск из каталога `wireless-dock` на Mac с Xcode и CMake 3.20 или новее.
+Run these commands from `wireless-dock` on a Mac with Xcode and CMake 3.20 or
+later.
 
 ```sh
 cmake -S mac-host/displays -B build/displays -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
@@ -13,17 +18,36 @@ ctest --test-dir build/displays --output-on-failure
 build/displays/wd-display-probe
 ```
 
-Без параметров утилита читает активную конфигурацию, сверяет сигнатуры приватных методов, создаёт дескрипторы, режимы и настройки 1× и 2× в памяти. Сами дисплеи не создаются. При несовместимом API она возвращает 77, и CTest помечает этот тест пропущенным. Тесты раскладки проверяют геометрию, недопустимые профили, смену основного экрана в расчёте позиций и восстановление по UUID при смене числовых ID.
+The default probe reads the active configuration, checks the signatures of
+private Objective-C methods and prepares 1× and 2× descriptors, modes and
+settings in memory. It creates no screens. An incompatible private API returns
+exit code 77, which CTest reports as a skipped preflight. The layout tests cover
+invalid profiles, geometry, display identities, primary screen selection and
+restoration by UUID after numeric IDs change.
 
-Для проверки существующих дисплеев без изменений запустите `build/displays/wd-display-probe --existing`. При доступном BetterDisplay CLI она выведет только три уже активных виртуальных экрана, отсортированных по горизонтали. Если состав неизвестен или неоднозначен, тест вернёт ошибку.
+To inspect three already active BetterDisplay virtual screens without changing
+their placement, run `build/displays/wd-display-probe --existing`. This requires
+access to the BetterDisplay CLI. Ambiguous or incomplete results cause an error.
 
-Отдельный тест `build/displays/wd-display-probe --exercise-devices` создаёт и снимает дополнительные виртуальные экраны. Позиции определяет WindowServer. При сдвиге существующих экранов проверка прерывается и временные дисплеи удаляются. **macOS может переместить экраны и окна даже при отсутствии вызовов управления раскладкой.**
+### Optional tests that create displays
 
-Для отдельного теста с **реальной временной сменой основного экрана** предусмотрена команда `build/displays/wd-display-probe --exercise-layout`. Она создаёт левый и центральный экраны, добавляет правый, убирает левый, завершает сеанс и сверяет прежнюю раскладку. На время теста возможны перемещения окон. Лучше использовать тестовый рабочий стол с открытой крышкой. Оба теста с созданием экранов исключены из CTest.
+**macOS may move screens and windows during either test.** Use a test desktop
+with the lid open. CTest excludes both commands.
 
-## Подключение к хосту
+| Command | Behavior |
+| --- | --- |
+| `build/displays/wd-display-probe --exercise-devices` | Lets WindowServer place new screens. If existing screens move, the probe stops and releases the temporary devices. |
+| `build/displays/wd-display-probe --exercise-layout` | Applies a temporary layout. The built-in screen stays primary when active. Otherwise the center screen becomes primary. |
 
-Подключите каталог через `add_subdirectory(mac-host/displays)`, затем цель `wd_displays`. Весь жизненный цикл выполняется в главном потоке.
+Both tests start with left and center, add right, remove left, then stop. They
+check that retained screens keep their IDs and compare the final layout with
+the initial snapshot.
+
+## Host integration
+
+Use `add_subdirectory(mac-host/displays)` and link the host against
+`wd_displays`. Run all `DisplayManager` operations, including destruction, on the
+main thread. Handle `std::runtime_error` at the session boundary.
 
 ```cpp
 #include <wd/displays.hpp>
@@ -31,36 +55,139 @@ build/displays/wd-display-probe
 wd::DisplayManager displays;
 auto specs = wd::homeDisplays();
 auto active = displays.start(specs);
-// Передать active[i].id в ScreenCaptureKit для роли active[i].spec.role.
-// Остановить захваты перед удалением экранов.
+// Match active[i].id to SCDisplay.displayID for active[i].spec.role.
+// Stop the corresponding capture streams before removing their displays.
 displays.stop();
 ```
 
-- Координаты и размеры задаются в логических точках Quartz от верхнего левого угла главного монитора. Ось Y идёт вниз. В HiDPI буфер вдвое больше по каждой оси. Разрешение кодирования выбирается отдельно. Портретный экран получает собственный режим 1080×1920.
-- В координатах профиля центральный LG находится в (0, 0). В координатах Quartz начало находится на основном экране MacBook. Профиль должен образовывать связную конфигурацию без пересечений. Поддерживается подмножество экранов при сохранении главного либо после пересчёта координат. Уникальный ключ роли определяет серийный номер для постоянной идентификации. Числовые ID действительны только в текущем сеансе.
-- После пробуждения или изменения подключений хост проверяет `needsUpdate()` и при необходимости останавливает затронутые захваты, вызывает `update(specs)` и заново привязывает потоки по возвращённым ID. Обновление сохраняет доступные виртуальные дисплеи с прежними режимами. Некорректный профиль отвергается до изменения устройств. Ошибка при применении вызывает очистку сеанса.
-- Встроенный дисплей остаётся главным и по умолчанию расположен под центром LG. При закрытой крышке без встроенной панели главным становится центр группы. Дополнительные экраны при перекрытии сдвигаются вправо как группа. Зеркальные конфигурации отклоняются. Отдельная проверка читает позиции и основной экран после транзакции. При отключении менеджер освобождает свои дисплеи и восстанавливает позиции по UUID, если исходный набор и размеры экранов сохранились. При изменении состава остаётся выбранная системой раскладка. Восстановление позиций отдельных окон приложений не реализовано.
-- [Область действия транзакции CoreGraphics](https://developer.apple.com/documentation/coregraphics/cgconfigureoption/forapponly) ограничена временем жизни приложения. После аварийного выхода возврат к настройкам текущего входа зависит от WindowServer. Постоянные настройки и режим сна менеджер не меняет.
-- Если хосту нужны существующие виртуальные дисплеи пользователя, вызовите `wd::existingDisplays()` напрямую. Функция сопоставляет UUID активных виртуальных записей BetterDisplay с текущим списком CoreGraphics. Физические экраны не входят в этот список разрешённых UUID. Встроенный экран и зеркала дополнительно отсекаются. Требуются три записи с разными координатами X и известными режимами. Отсортированным по X экранам назначаются роли left, center, right. Возвращаются реальные координаты, включая смещение относительно встроенного экрана. Повторите определение перед возобновлением захвата после смены дисплеев. Эта функция ничего не создаёт и не переставляет.
-- `wd::DisplayBackend::NativeAutoPlacement` сохраняет автоматическую расстановку WindowServer и возвращает фактические координаты. В этом режиме нет транзакций настройки расположения.
-- `fps` в профиле означает запрошенную частоту. При известной частоте режимы проверяются с допуском 0,25 Гц. Нулевое значение CoreGraphics помечается как неизвестное. Если для созданного нами дисплея `CGDisplayCopyDisplayMode` возвращает NULL, проверяются активный список, границы и размеры `CGDisplayPixelsWide/High`. Частота остаётся неизвестной. Реальный FPS захвата нужно измерять отдельно.
+### Coordinates and identity
 
-## Сравнение механизмов
+A profile uses logical points relative to the upper-left corner of the streamed
+display at `(0, 0)`. Positive Y points down. The home profile provides these
+defaults.
 
-[DeskPad](https://github.com/Stengo/DeskPad) под MIT сочетает виртуальный дисплей с окном предварительного просмотра и отслеживает изменение масштаба через AppKit. [vdisplay](https://github.com/pacifistazero/vdisplay) под MIT использует Swift и Objective-C shim. В архиве 0.1.1 серийные номера зависят от порядка создания, в текущей ветке main зависят от имени. Для сохранения раскладки там используется внешний displayplacer. В Wireless Dock реализация собственная, с проверкой приватных классов в рантайме и без внешнего менеджера раскладок. Механизм HiDPI с логическим режимом и удвоенным максимумом пикселей также применяется в [тестах Chromium](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/display/mac/test/virtual_display_util_mac.mm). Исходники этих проектов в модуль не включены.
+| Role | Origin in profile | Logical size | Requested refresh |
+| --- | --- | --- | --- |
+| `left` | (−1920, 0) | 1920 × 1080 | 60 Hz |
+| `center` | (0, 0) | 1920 × 1080 | 120 Hz |
+| `right` | (1920, −416) | 1080 × 1920 | 60 Hz |
 
-[BetterDisplay](https://github.com/waydabber/BetterDisplay) остаётся внешним отдельно лицензируемым приложением. Ветка landing содержит описание и ссылки на релизы. Для резервного режима нужна запущенная программа с доступным [CLI](https://betterdisplay.pro/guide/integration/cli-reference/) и уже активными виртуальными экранами с именами `Wireless Dock left`, `Wireless Dock center`, `Wireless Dock right` и соответствующими режимами. Хост явно выбирает `displays.start(specs, wd::DisplayBackend::BetterDisplay)`. [Фильтр записей дисплеев](https://betterdisplay.pro/guide/integration/cli-examples/) исключает повторный результат от определения виртуального экрана. При неоднозначном ответе запуск прерывается. Используется только запрос get. Менеджер не удаляет чужие экраны и не меняет профили BetterDisplay.
+Each screen must connect to the origin through shared edges of nonzero length.
+Overlaps, gaps and corner-only connections are invalid. A subset of the home
+profile can retain the center or be rebased to a new origin. The manager
+rejects mirrored configurations. HiDPI doubles the backing pixel dimensions
+along both axes. The host selects the encoded size separately.
 
-## Границы проверки
+`start` and `update` return actual Quartz origins in the input profile's role
+order. Use those origins for input coordinates. Quartz places `(0, 0)` at
+the upper-left corner of the macOS primary screen.
 
-На macOS 27.2.1 arm64, Xcode 27.3 и SDK 27.3 собраны Debug и Release, оба теста прошли. Проверка вне песочницы обнаружила основной экран 1512×982 точек, 3024×1964 пикселей, 120 Гц. В песочнице CoreGraphics возвращает пустой список экранов. Подтверждена подготовка всех трёх дескрипторов 1× и 2×.
+- With the built-in panel active, the manager keeps it primary. By default
+  it sits directly below the streamed center, aligned horizontally at the
+  midpoint. A profile can specify `laptopX` and `laptopY` relative to the
+  center when `laptopWidth` and `laptopHeight` match the actual panel.
+  The laptop must touch the streamed group without overlapping it. Other
+  external screens move together to the right only if they would overlap
+  the group.
+- With the built-in panel absent, the profile origin becomes primary.
+  Other displays attach as a group to the right of the streamed screens.
+- `DisplayBackend::NativeAutoPlacement` leaves all placement to WindowServer.
+  It performs no placement transactions, including at shutdown.
 
-21 декабря 2026 года пользователь активировал три виртуальных экрана в BetterDisplay 5.4.1. Через `wd-display-probe --existing` подтверждены три отдельных режима 1920×1080 точек / 3840×2160 пикселей при 60 Гц и координаты (1512, 0), (3432, 0), (5352, 0). Все три экрана горизонтальные, основной встроенный монитор исключён из выборки. Эти наблюдения характеризуют параметры дисплеев. FPS транспорта и захвата этим тестом не измерялся.
+The role determines the EDID product and serial number independently of
+resolution or track order. The manager checks the vendor, product, serial and
+UUID of each native device, and rejects duplicate capture sources. Numeric
+display IDs are valid only for the current session.
 
-При первом тесте собственных экранов обнаружены две особенности. Для активного дисплея `CGDisplayCopyDisplayMode` вернул NULL. При удалении проверка через `CGDisplayIsActive` и UUID давала ошибку. Для снятия теперь используется повторное перечисление активных ID. После исправления `--exercise-devices` зарегистрировал два самостоятельных экрана 1920×1080. WindowServer вставил их между встроенным и существующими виртуальными дисплеями, поэтому проверка сохранности раскладки остановила тест до третьего. После выхода отдельная проверка подтвердила все четыре исходных дисплея, их позиции, основной экран, разрешения и частоты. Полный цикл 2 → 3 → 2 с назначением основного экрана, добавление третьего собственного монитора, именованный резервный режим, пробуждение и аварийное восстановление пока не подтверждены.
+`DisplaySpec::fps` requests a refresh rate. When CoreGraphics reports a rate,
+the manager accepts a difference of up to 0.25 Hz. A zero value means unknown.
+If `CGDisplayCopyDisplayMode` returns null for an owned screen, the manager
+checks the active display list, bounds, `CGDisplayPixelsWide` and
+`CGDisplayPixelsHigh`. The refresh rate remains unknown. Measure captured FPS
+independently.
 
-[Apple описывает режим закрытой крышки](https://support.apple.com/en-us/102501) с внешним экраном, питанием и подключёнными клавиатурой и мышью. Замена физических устройств виртуальными в этой конфигурации требует испытания на самом MacBook. Для такой проверки сначала нужен стабильный сеанс с открытой крышкой. Затем при питании от сети нужно проверить продолжение захвата и отклика после закрытия, отключение сети, пробуждение и возврат раскладки. При переходе Mac в сон безопасный рабочий вариант до проверки совместимости — оставить крышку открытой.
+### Reconfiguration and cleanup
 
-## Последующая проверка в составе хоста
+After wake or a display change, call `needsUpdate()`. If only the built-in
+panel appeared or disappeared, `reflowLaptop(active)` can reposition healthy
+native displays in place and refresh their coordinates. The host uses this
+path when both endpoints support live layout updates.
 
-Три собственных экрана, портретный правый, раскладка с основным MacBook и возврат к исходной конфигурации проверены в сетевой пробе portrait. Подробности в [журнале](../../benchmarks/README.md). Непрерывный цикл с изменением количества экранов ещё требует проверки.
+For a new profile or a larger topology change, stop affected captures, call
+`update(specs)` and bind the streams to the returned IDs. The manager reuses
+healthy native displays with matching roles and modes. Validation runs before
+any devices change. A failure while applying a valid profile triggers cleanup.
+
+The manager verifies positions and primary status after committing a layout.
+On undock it releases the screens it owns. If the original UUIDs, logical
+sizes and mirroring state still match, it restores the initial positions by
+UUID. If the topology has changed, macOS determines the remaining layout.
+Individual application windows may stay in new positions.
+
+[CoreGraphics app-scoped transactions](https://developer.apple.com/documentation/coregraphics/cgconfigureoption/forapponly)
+last for the lifetime of the process. After a crash, WindowServer handles the
+return to the login session's configuration. The manager leaves permanent
+display settings and sleep policy unchanged.
+
+## BetterDisplay and other implementations
+
+[BetterDisplay](https://github.com/waydabber/BetterDisplay) is a separately
+licensed external application. Its `landing` branch links to releases. Both
+integration paths require a running copy with [CLI access](https://betterdisplay.pro/guide/integration/cli-reference/).
+The manager uses only `get` queries. The [display record filter](https://betterdisplay.pro/guide/integration/cli-examples/)
+prevents a saved virtual screen definition from appearing alongside its active
+display record. BetterDisplay retains ownership of its screens and profiles.
+
+- **Read-only discovery.** `wd::existingDisplays()` matches the UUIDs of exactly
+  three active BetterDisplay virtual screens against CoreGraphics. It excludes
+  built-in and mirrored displays, checks for known modes and 1× or 2× scaling,
+  then assigns `left`, `center` and `right` by increasing X, breaking ties by Y.
+  Duplicate origins are rejected. The result uses absolute Quartz coordinates.
+  Repeat discovery before resuming capture after a display change.
+- **Named fallback.** Call `displays.start(specs, wd::DisplayBackend::BetterDisplay)`
+  to borrow active screens named `Wireless Dock <role>`. The home profile needs
+  `Wireless Dock left`, `Wireless Dock center` and `Wireless Dock right` with
+  matching modes. Each name must resolve to one screen. This path can apply a
+  temporary CoreGraphics layout.
+
+[DeskPad](https://github.com/Stengo/DeskPad) pairs a virtual display with a
+preview window and tracks scaling through AppKit. [vdisplay](https://github.com/pacifistazero/vdisplay)
+uses Swift and an Objective-C shim. Version 0.1.1 assigned serial numbers in
+creation order. The reviewed `main` branch derived them from names and used
+`displayplacer` for layouts. Both projects use the MIT license. Wireless Dock
+implements its own runtime checks and layout management. Its HiDPI technique
+uses a logical mode and doubled pixel limits, as seen in the
+[Chromium tests](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/display/mac/test/virtual_display_util_mac.mm).
+This module includes no source files from those projects.
+
+## Verification and limitations
+
+Debug and Release builds passed both tests on macOS 27.2.1 arm64 with Xcode
+27.3 and SDK 27.3. The sandbox returned an empty CoreGraphics display list.
+Outside it, the primary panel reported 1512 × 982 points, 3024 × 1964 pixels
+and 120 Hz. The probe prepared all three descriptors at 1× and 2×.
+
+The read-only probe identified three landscape screens in BetterDisplay 5.4.1.
+Each reported 1920 × 1080 points, 3840 × 2160 pixels and 60 Hz. Their origins
+were (1512, 0), (3432, 0) and (5352, 0). The built-in primary was excluded.
+These are display settings. The probe measures neither capture nor network FPS.
+
+An early native test found that an active display could return a null mode.
+During removal, ColorSync could also lose its UUID before CoreGraphics retired
+the ID. Cleanup now polls the active ID list. The next `--exercise-devices` run
+registered two independent 1920 × 1080 displays. WindowServer inserted them
+between the built-in panel and existing virtual screens, so the test stopped
+before adding the third. A separate check confirmed that all four original
+screens returned to their previous positions, modes and primary status.
+
+The later [network trials](../../benchmarks/README.md) exercised three native
+displays. The `portrait` run verified the portrait screen on the right, the
+MacBook as primary and restoration of the previous layout. The uninterrupted
+2 → 3 → 2 cycle, named fallback, wake and crash recovery still need verification.
+
+[Apple's closed-lid guidance](https://support.apple.com/en-us/102501) assumes
+external power, a display, a keyboard and a mouse. A setup using only virtual
+displays and remote input needs a separate hardware test. First establish a
+stable session with the lid open. On external power, check capture and input
+after closing the lid, then test network loss, wake and layout restoration.
+If the Mac sleeps, keep the lid open until that configuration is verified.
