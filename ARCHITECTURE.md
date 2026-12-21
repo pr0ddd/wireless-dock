@@ -184,6 +184,20 @@ Windows queries DDC/CI on a worker thread. The editor slider sends a brightness
 percentage for the selected, supported output. This takes effect independently
 of profile edits.
 
+The Mac menu bar uses an AppKit popover. It builds rows from the applied
+inventory and confirms levels through the same paired settings connection.
+It checks the role and bound Windows output again when the user releases the
+slider. While a write is pending, updates on other screens leave that row
+alone. A timeout restores the last confirmed reading.
+
+The sandboxed WidgetKit extension offers a **Monitor Brightness** button in
+Control Center. Its App Intent opens a fixed URL in its containing app.
+The host only accepts the exact brightness link for its own bundle ID.
+The link can reveal the panel but cannot adjust a backlight, start a stream
+or provide credentials. The extension has no network or Keychain permissions
+for the paired session. Developer ID and development builds use separate URL
+schemes and extension identifiers.
+
 Mac brightness keys require a separate opt-in and an authorized stream.
 The peers negotiate `brightnessRequest` in `WD_START` and `brightnessVersion`
 in `WD_READY`. The client reports one byte per track in

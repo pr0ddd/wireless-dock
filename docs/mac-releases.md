@@ -21,7 +21,8 @@ scripts/build-macos.sh --release
 ```
 
 The build checks for one matching identity, signs libraries and frameworks
-before the application, enables Hardened Runtime and requests secure timestamps.
+and the sandboxed DockControls extension before the application, enables
+Hardened Runtime and requests secure timestamps.
 It verifies the application and runs an offline panel smoke test. The signed
 image goes into `dist/releases`. The installed app stays untouched.
 

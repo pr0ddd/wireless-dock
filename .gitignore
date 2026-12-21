@@ -8,3 +8,5 @@
 *.p8
 *.p12
 *.pfx
+*.xcodeproj/project.xcworkspace/
+*.xcodeproj/xcuserdata/

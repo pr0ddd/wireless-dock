@@ -1,7 +1,15 @@
 set(server ../sunshine/src/dock)
-add_executable(WirelessDockHost MACOSX_BUNDLE main.mm ${server}/host.cpp)
+add_executable(WirelessDockHost MACOSX_BUNDLE main.mm quick_brightness.mm ${server}/host.cpp)
+set_source_files_properties(quick_brightness.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_include_directories(WirelessDockHost PRIVATE ${server})
 target_link_libraries(WirelessDockHost PRIVATE wd_transport wd_panel_bridge wd_capture wd_displays wd_input Qt6::Widgets
-  "-framework ServiceManagement" "-framework Foundation" "-framework CoreGraphics")
+  "-framework ServiceManagement" "-framework Foundation" "-framework CoreGraphics" "-framework AppKit")
 set_target_properties(WirelessDockHost PROPERTIES AUTOMOC ON OBJCXX_STANDARD 17
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in")
+if(BUILD_TESTING)
+    add_executable(wd_quick_test quick_test.mm quick_brightness.mm)
+    set_target_properties(wd_quick_test PROPERTIES OBJCXX_STANDARD 17)
+    target_compile_options(wd_quick_test PRIVATE -fobjc-arc)
+    target_link_libraries(wd_quick_test PRIVATE wd_ui "-framework Foundation" "-framework AppKit")
+    add_test(NAME quick_brightness COMMAND wd_quick_test)
+endif()

@@ -25,7 +25,9 @@ an independent stream.
 
 ## Control the desk from the Mac
 
-Open the menu bar display icon and select **Display Settings…**. The Windows
+Click the Wireless Dock icon in the Mac menu bar to see the backlight levels.
+Choose **Display Settings…** to edit the layout and streams. Right-click the
+icon or click **…** in the panel for the full menu. The Windows
 agent stays in the tray. Its settings connection remains available when the
 displays are disconnected. **Connect** starts streaming.
 
@@ -83,9 +85,17 @@ settings unchanged. See [Apple's external display guidance](https://support.appl
 
 ### Brightness
 
-Select a display and move **Brightness** to adjust its backlight immediately.
-The slider appears after DDC/CI readback. The confirmed value is independent
-of the profile and survives **Discard**. Enable DDC/CI on the display.
+Click the menu bar icon to adjust any connected monitor in one panel.
+Each slider sends one hardware command when released. The percentage turns
+back to the normal label color after the monitor responds. A dash means
+the current output has no confirmed brightness value. Check DDC/CI in the
+monitor's on-screen menu. The editor's **Brightness** slider uses the same
+hardware control. Changes survive **Discard** and require no Accessibility access.
+
+On macOS 26.3 or later, open **Control Center → Edit Controls**, search for
+**Wireless Dock**, and add **Monitor Brightness**. This control opens the
+same panel. The built-in macOS Display sliders can remain disabled for
+virtual displays. Only Wireless Dock communicates with the physical monitors.
 
 **Brightness Keys Follow Focus** uses the display containing most of the
 focused window. macOS handles the keys when focus is on the laptop, no window
@@ -95,7 +105,8 @@ this feature. Keep **View only** enabled to avoid remote input from the PC.
 
 ## Setup
 
-1. Install the signed **Wireless Dock Host.app** on macOS. Choose
+1. Install the signed **Wireless Dock Host.app** on macOS. Right-click the
+   Wireless Dock menu bar icon and choose
    **Screen Recording…** in the menu bar and approve the system request.
    Relaunch if prompted. See [Mac setup](BUILD_MACOS.md).
 2. On Windows, extract the complete ZIP and run **WirelessDockClient.exe**

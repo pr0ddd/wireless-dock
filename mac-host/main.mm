@@ -7,7 +7,9 @@
 #include "panel_bridge.hpp"
 #include <QApplication>
 #include <QMenu>
-#include <QSystemTrayIcon>
+#include "quick_brightness.hpp"
+#include <QFileOpenEvent>
+#include <QPointer>
 #include <QScreen>
 #include <QInputDialog>
 #include <QDesktopServices>
@@ -23,6 +25,24 @@
 #include <unistd.h>
 #include <cstdio>
 using namespace wd;
+
+class DockApplication final : public QApplication {
+public:
+    using QApplication::QApplication;
+    bool pendingBrightness = false;
+    QPointer<QuickBrightness> brightness;
+    bool event(QEvent* e) override {
+        if (e->type() == QEvent::FileOpen &&
+            brightnessLink(static_cast<QFileOpenEvent*>(e)->url(),
+                           QString::fromNSString(NSBundle.mainBundle.bundleIdentifier))) {
+            // Let Control Center finish dismissing before opening a transient popover.
+            if (brightness) QTimer::singleShot(180,brightness.data(),&QuickBrightness::show);
+            else pendingBrightness=true;
+            return true;
+        }
+        return QApplication::event(e);
+    }
+};
 
 class Card final: public QWidget {
     int index;
@@ -131,7 +151,7 @@ static void launchAtLogin(bool enable){
     }
 }
 int main(int argc,char** argv){
-    QApplication app(argc,argv);
+    DockApplication app(argc,argv);
     app.setQuitOnLastWindowClosed(false);
     app.setOrganizationName("WirelessDock");
     const bool release = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.wirelessdock.Host"];
@@ -206,7 +226,7 @@ int main(int argc,char** argv){
             editor.show();
             if(@available(macOS 14,*)) [NSApp activate];
         };
-        menu.addAction(QStringLiteral("Display Settings…"),openEditor);
+        auto settingsAction=menu.addAction(QStringLiteral("Display Settings…"),openEditor);
         auto sessionAction=menu.addAction("");
         auto updateAction=[&]{
             const bool connected=editor.connected() || editor.busy() || host.active();
@@ -372,11 +392,9 @@ int main(int argc,char** argv){
         });
         QObject::connect(&prompt,&QDialog::finished,[&](int ok){host.submitPin(ok?prompt.textValue():QString());});
         QObject::connect(&host,&Host::pairingDone,&prompt,&QDialog::hide);
-        QPixmap icon(44,40); icon.fill(Qt::transparent);
-        {QPainter p(&icon);p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(Qt::black,3));
-         p.drawRoundedRect(4,5,36,23,4,4);p.drawLine(22,28,22,34);p.drawLine(13,34,31,34);}
-        QIcon mark(icon);mark.setIsMask(true);
-        QSystemTrayIcon tray(mark);tray.setContextMenu(&menu);tray.show();
+        QuickBrightness quick(editor,menu,*settingsAction,*sessionAction);
+        app.brightness=&quick;
+        if(app.pendingBrightness) QTimer::singleShot(180,&quick,&QuickBrightness::show);
         if(!host.listen()) throw std::runtime_error("TCP 49829 is busy");
         trace("Host ready");
         refreshAccess();

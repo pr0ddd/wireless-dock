@@ -45,6 +45,7 @@ trap 'if [[ -d "$app" ]]; then mv "$app" "$app.inactive"; fi' EXIT
 ditto build/dock/mac-host/WirelessDockHost.app "$app"
 if $release; then
     plutil -replace CFBundleIdentifier -string local.wirelessdock.Host "$app/Contents/Info.plist"
+    plutil -replace CFBundleURLTypes.0.CFBundleURLSchemes.0 -string local.wirelessdock.host "$app/Contents/Info.plist"
     plutil -replace CFBundleVersion -string "$WD_BUILD_NUMBER" "$app/Contents/Info.plist"
     version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
     mkdir -p dist/releases
@@ -143,7 +144,10 @@ test -e "$app/Contents/PlugIns/tls/libqopensslbackend.dylib"
 for module in QtQuick QtQuick/Window QtQuick/Layouts QtQuick/Controls/Basic; do
     test -f "$app/Contents/Resources/qml/$module/qmldir"
 done
+scripts/build-controls.sh "$app"
+controls="$app/Contents/PlugIns/DockControls.appex"
 if $release; then
+    codesign --force --options runtime --timestamp --entitlements mac-host/controls/Controls.entitlements --sign "$identity" "$controls"
     # Sign leaf Mach-O files first, then framework bundles, then the host.
     # The Qt runtime and its plugins must pass library validation as one team.
     sign_code() {
@@ -159,6 +163,8 @@ if $release; then
     codesign --verify --strict -R="identifier \"local.wirelessdock.Host\" and anchor apple generic and certificate leaf[subject.OU] = \"$WD_TEAM_ID\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$app"
 else
     codesign --force --deep --sign - --timestamp=none "$app"
+    codesign --force --sign - --entitlements mac-host/controls/Controls.entitlements --timestamp=none "$controls"
+    codesign --force --sign - --timestamp=none "$app"
 fi
 codesign --verify --deep --strict "$app"
 plutil -lint "$app/Contents/Info.plist"

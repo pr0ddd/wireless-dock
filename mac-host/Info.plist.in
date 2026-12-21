@@ -8,6 +8,10 @@
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>Wireless Dock Brightness</string>
+<key>CFBundleURLSchemes</key><array><string>local.wirelessdock.host.development</string></array>
+</dict></array>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Find and stream to a paired Wireless Dock client on this network.</string>
 <key>NSAudioCaptureUsageDescription</key><string>Share system audio with the paired computer when audio is enabled.</string>

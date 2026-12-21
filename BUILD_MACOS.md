@@ -12,7 +12,9 @@ and FFmpeg 8.
 
 - Install Xcode with the macOS SDK and a compiler that supports C++20 and
   Objective-C++. The host uses Apple frameworks including ScreenCaptureKit,
-  CoreGraphics and VideoToolbox.
+  CoreGraphics and VideoToolbox. Packaging also uses Xcode's Swift compiler,
+  WidgetKit and App Intents metadata extraction. The Control Center extension
+  targets macOS 26.3 or later. Select the full Xcode installation for `xcodebuild`.
 - Use CMake 3.24 or later, Python 3.9 or later and Homebrew.
 - Qt 6.5 or later must include Core, Gui, Widgets, Network, Multimedia, QML,
   Quick and Quick Controls 2. Use `qmake`, `qmlimportscanner` and
@@ -102,6 +104,7 @@ and its ad hoc disk image use `local.wirelessdock.Host.Development`.
 Run only one host at a time. A launch from Terminal may inherit permissions
 from the launching process, so check the installed app from Finder as well.
 
+Right-click the menu bar icon or click **…** in the brightness panel.
 Choose **Screen Recording…** in the host menu to request access. Select
 **Accessibility…** to enable brightness keys or remote input. These prompts
 require local confirmation. Granting Accessibility preserves **View only**.
