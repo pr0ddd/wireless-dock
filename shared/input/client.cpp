@@ -464,6 +464,7 @@ struct Client::Impl : QObject, QAbstractNativeEventFilter {
             const auto dx = localPoint.x() - std::clamp(localPoint.x(), 0.0, double(size.width() - 1));
             const auto dy = localPoint.y() - std::clamp(localPoint.y(), 0.0, double(size.height() - 1));
             const auto distance = dx * dx + dy * dy;
+            if (distance == 0) return point;
             if (distance < bestDistance) { bestDistance = distance; best = point; }
         }
         return best;
@@ -475,8 +476,11 @@ struct Client::Impl : QObject, QAbstractNativeEventFilter {
             if (!motion) flushMotion();
             return true;
         }
-        const DWORD pos = GetMessagePos();
-        global = QPoint(short(LOWORD(pos)), short(HIWORD(pos)));
+        // Packed Win32 message coordinates wrap at +/-32768. Use the full
+        // physical POINT from the desktop on both sides of that boundary.
+        POINT pixel{};
+        if (!GetCursorPos(&pixel)) return false;
+        global = QPointF(pixel.x, pixel.y);
 #else
         Q_UNUSED(motion)
 #endif

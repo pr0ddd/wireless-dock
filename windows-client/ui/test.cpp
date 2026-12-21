@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "wd_ui.hpp"
+#include "monitor_profile.hpp"
+#include "remote_profile.hpp"
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -251,6 +253,46 @@ static int remoteTests() {
         CHECK(!item("liveFormat0")->isVisible());
         click("discardButton");
         CHECK(mirror.draft() == stable && !mirror.dirty());
+        // Simulate hot-plug on the PC and the JSON round trip to the Mac.
+        using namespace wd::ui::monitor;
+        auto profile = packet["config"].toMap();
+        const auto initialScreens = packet["screens"].toList();
+        adapt(profile, initialScreens);
+        const auto originalRows = profile["monitors"].toList();
+        auto screens = initialScreens;
+        for (int count : {1, 2, 4, 8, 16, wd::maxDisplayTracks, 3, 4}) {
+            screens = initialScreens.mid(0, count);
+            while (screens.size() < count) {
+                auto extra = initialScreens.last().toMap();
+                const auto name = QString("Aux%1").arg(screens.size()+1);
+                extra["name"] = extra["label"] = extra["serial"] = name;
+                extra["primary"] = false;
+                screens.append(extra);
+            }
+            adapt(profile, screens);
+            const auto rows = profile["monitors"].toList();
+            CHECK(rows.size() == count && validRows(rows) && fits(rows, profile["macbook"].toMap()));
+            if (count == 3) CHECK(rows == originalRows);
+            auto snapshot = packet;
+            snapshot["screens"] = screens;
+            snapshot["config"] = wd::ui::media::publicConfig(profile, profile["macbook"].toMap());
+            snapshot["brightness"] = QVariantMap{};
+            CHECK(wd::ui::media::validSnapshot(wireCopy(snapshot)));
+            if (count <= 4) {
+                CHECK(mirror.loadRemote(wireCopy(snapshot), true));
+                CHECK(mirror.macIndex() == count && mirror.centerIndex() == roleIndex(rows, "center"));
+            }
+        }
+        click("perDisplay");
+        click("streamDisplay3");
+        CHECK(w->property("activeMonitor").toInt() == 3);
+        choose("bitrate3", 5);
+        CHECK(mirror.draft()["monitors"].toList()[3].toMap()["bitrate"] == 60000000);
+        CHECK(mirror.dirty() && !mirror.loadRemote(packet));
+        shot("remoteFour");
+        mirror.discard();
+        CHECK(mirror.loadRemote(packet, true) && mirror.draft() == stable);
+        CHECK(w->property("activeMonitor").toInt() == mirror.centerIndex());
         click("tab1");
         CHECK(!item("host")->isVisible() && !item("forget")->isVisible());
         CHECK(item("codec")->isVisible() && item("volume")->isVisible());
@@ -361,6 +403,36 @@ int main(int argc, char** argv) {
             panel.moveMonitor(2, 0, 0, 0);
             CHECK(!panel.draftValidation().isEmpty());
             panel.resetLayout();
+            click("display2");
+            click("enabled");
+            CHECK(!monitor(2)["enabled"].toBool() && panel.draftValidation().isEmpty());
+            const auto priorRate = monitor(2)["bitrate"];
+            panel.setRates(-1,120,60);
+            CHECK(monitor(2)["bitrate"] == priorRate && monitor(0)["bitrate"] == 60000000);
+            click("enabled");
+            CHECK(monitor(2)["enabled"].toBool());
+            panel.discard();
+            const auto startPoint = center("display0");
+            QTest::mousePress(w, Qt::LeftButton, Qt::NoModifier, startPoint);
+            for (int dy = 1; dy <= 40; ++dy)
+                QTest::mouseMove(w, startPoint + QPoint(0, dy), 2);
+            QTest::mouseRelease(w, Qt::LeftButton, Qt::NoModifier, startPoint + QPoint(0,40));
+            QTest::qWait(100);
+            CHECK(w->property("activeMonitor").toInt() == 0);
+            CHECK(monitor(0)["y"].toInt() > 0);
+            panel.moveMonitor(0, -1923, 10, 12);
+            CHECK(monitor(0)["x"] == -1920 && monitor(0)["y"] == 0);
+            panel.moveMonitor(1, 120, 110, 0);
+            panel.edit(1, "enabled", false);
+            CHECK(monitor(1)["x"] == 0 && monitor(1)["enabled"].toBool());
+            CHECK(monitor(0)["x"] == -2040 && monitor(2)["x"] == 1800);
+            panel.resetLayout();
+            panel.edit(0, "width", 1925);
+            CHECK(monitor(0)["width"] == 1924);
+            panel.resetLayout();
+            CHECK(monitor(0)["width"] == 1920);
+
+            click("display1");
             panel.preset(2);
             CHECK(monitor(1)["fps"] == 90);
             screenshot("three90");
@@ -597,11 +669,10 @@ int main(int argc, char** argv) {
         }
         CHECK(panel.draft()["port"] == 49829);
         CHECK(!panel.draft()["autoConnect"].toBool());
-        CHECK(monitor(0)["x"] == -1920 && monitor(2)["y"] == -416);
-        CHECK(monitor(1)["enabled"].toBool());
-        CHECK(panel.presetIndex() == 1);
+        CHECK(panel.macIndex() == 1 && panel.centerIndex() == 0);
+        CHECK(monitor(0)["role"] == "center" && monitor(0)["enabled"].toBool());
+        CHECK(item("display0") && item("display1") && !item("display2"));
         CHECK(panel.draftValidation().isEmpty());
-
         QSignalSpy start(&panel, &wd::ui::Panel::connectRequested);
         QSignalSpy stop(&panel, &wd::ui::Panel::disconnectRequested);
         click("connectButton");
@@ -614,50 +685,26 @@ int main(int argc, char** argv) {
         CHECK(panel.pin().isEmpty());
         QTest::qWait(50);
 
-        click("display2");
-        CHECK(w->property("activeMonitor").toInt() == 2);
-        click("enabled");
-        CHECK(monitor(2)["enabled"].toBool() && !panel.draftValidation().isEmpty());
-        CHECK(!item("connectButton")->isEnabled());
-        click("enabled");
-        CHECK(!monitor(2)["enabled"].toBool() && panel.draftValidation().isEmpty());
-        const auto startPoint = center("display0");
-        QTest::mousePress(w, Qt::LeftButton, Qt::NoModifier, startPoint);
-        for (int dy = 1; dy <= 40; ++dy)
-            QTest::mouseMove(w, startPoint + QPoint(0, dy), 2);
-        QTest::mouseRelease(w, Qt::LeftButton, Qt::NoModifier, startPoint + QPoint(0,40));
-        QTest::qWait(100);
-        CHECK(w->property("activeMonitor").toInt() == 0);
-        CHECK(monitor(0)["y"].toInt() > 0);
-        panel.moveMonitor(0, -1923, 10, 12);
-        CHECK(monitor(0)["x"] == -1920 && monitor(0)["y"] == 0);
-        panel.moveMonitor(1, 120, 110, 0);
-        panel.edit(1, "enabled", false);
-        CHECK(monitor(1)["x"] == 0 && monitor(1)["enabled"].toBool());
-        CHECK(monitor(0)["x"] == -2040 && monitor(2)["x"] == 1800);
-        panel.resetLayout();
+        click("display0");
+        CHECK(!item("enabled")->isVisible());
+        panel.edit(0, "enabled", false);
+        CHECK(monitor(0)["enabled"].toBool());
         panel.edit(0, "width", 1925);
         CHECK(monitor(0)["width"] == 1924);
         panel.resetLayout();
-        CHECK(monitor(0)["width"] == 1920);
-
-        click("display1");
         const auto beforeDisabled = panel.draft();
-        panel.setRates(3,120,60);
+        panel.setRates(1,120,60);
         panel.setRates(-2,120,60);
         panel.setRates(-1,120,201);
         panel.setRates(-1,23,60);
         panel.setFormat(-1,"screen",true);
         CHECK(panel.draft() == beforeDisabled);
         choose("fps", 3);
-        CHECK(monitor(0)["fps"] == 60 && monitor(1)["fps"] == 90 && monitor(2)["fps"] == 60);
-        panel.preset(2);
-        CHECK(monitor(0)["fps"] == 90 && monitor(1)["fps"] == 90 && monitor(2)["fps"] == 90);
-        panel.preset(3);
-        CHECK(monitor(0)["fps"] == 120 && monitor(1)["fps"] == 120 && monitor(2)["fps"] == 120);
+        CHECK(monitor(0)["fps"] == 90);
+        choose("presets", 2);
+        CHECK(monitor(0)["fps"] == 120 && monitor(0)["bitrate"] == 60000000);
         panel.preset(4);
-        CHECK(monitor(0)["fps"] == 144 && monitor(1)["fps"] == 240 && monitor(2)["fps"] == 144);
-        CHECK(panel.draft()["codec"] == 2 && panel.presetIndex() == 4);
+        CHECK(monitor(0)["fps"] == 240 && panel.draft()["codec"] == 2);
         panel.change("localCursor", true);
         panel.change("relative", true);
         CHECK(!panel.draft()["localCursor"].toBool());
@@ -687,14 +734,14 @@ int main(int argc, char** argv) {
         panel.selectBitrate(1);
         CHECK(!panel.saveAs("Work"));
         panel.change("host", "office.local");
-        panel.edit(1, "hidpi", true);
-        panel.edit(1, "yuv444", true);
+        panel.edit(0, "hidpi", true);
+        panel.edit(0, "yuv444", true);
         panel.selectProfile("Home");
         CHECK(panel.draft()["host"].toString().isEmpty());
         panel.selectProfile("Work");
         w->resize(740,620);
         screenshot("light");
-        CHECK(item("selectedDisplay")->property("text") == "Center");
+        CHECK(w->property("activeMonitor").toInt() == 0);
         CHECK(item("fps")->property("displayText") == "120 FPS");
         CHECK(panel.dirty());
         CHECK(panel.apply());
@@ -709,7 +756,7 @@ int main(int argc, char** argv) {
         CHECK(restored.bitrateIndex()==1 && restored.presetIndex()==1);
         CHECK(restored.settings()["host"] == "office.local");
         CHECK(restored.settings()["language"] == "en");
-        const auto center = restored.settings()["monitors"].toList()[1].toMap();
+        const auto center = restored.settings()["monitors"].toList()[0].toMap();
         CHECK(center["hidpi"].toBool() && center["yuv444"].toBool());
         CHECK(restored.settings()["hotkeys"].toStringList()[1] == "Ctrl+F6");
         CHECK(restored.settings()["remap"].toMap()["91"] == 162);
@@ -719,7 +766,7 @@ int main(int argc, char** argv) {
         CHECK(restored.profiles().size() == 1 && restored.profile() == "Home");
     }
     {
-        // A pre-rotation profile saved with a horizontal right display.
+        // Legacy single-display profiles predate text quality controls.
         QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "WirelessDock", "DockPanel");
         auto data = QJsonDocument::fromJson(prefs.value("v1").toByteArray()).toVariant().toMap();
         auto profiles = data["profiles"].toMap();
@@ -730,12 +777,7 @@ int main(int argc, char** argv) {
             auto m = row.toMap();
             m.remove("yuv444");
             m.remove("hidpi");
-            if (m["role"] == "right") {
-                m.remove("rotation");
-                m["width"] = 1920;
-                m["height"] = 1080;
-                m["y"] = 0;
-            }
+            m.remove("rotation");
             row = m;
         }
         work["monitors"] = rows;
@@ -745,8 +787,8 @@ int main(int argc, char** argv) {
         prefs.sync();
         wd::ui::Panel migrated;
         const auto config = migrated.settings();
-        const auto right = config["monitors"].toList()[2].toMap();
-        CHECK(right["rotation"] == 90 && right["width"] == 1080 && right["y"] == -416);
+        CHECK(config["monitors"].toList().size() == 1);
+        CHECK(config["monitors"].toList().first().toMap()["rotation"] == 0);
         CHECK(config["macbook"].toMap()["x"] == 204);
         CHECK(config["host"] == "office.local" && !migrated.dirty());
         for (const auto& monitor : config["monitors"].toList()) {

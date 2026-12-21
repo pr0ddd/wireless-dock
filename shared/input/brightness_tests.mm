@@ -45,6 +45,11 @@ void geometry() {
     CHECK(largestIntersection({std::numeric_limits<double>::quiet_NaN(), 0, 12, 12}, areas) == -1);
     CHECK(largestIntersection({0, 0, 100, std::numeric_limits<double>::infinity()}, areas) == -1);
     CHECK(largestIntersection(areas[2], {}) == -1);
+    std::vector<QRect> large;
+    for (int i = 0; i < 256; ++i) large.emplace_back(i * 512 - 65535, -288, 512, 288);
+    large.emplace_back(0, 0, 1512, 982); // built-in is outside the track index space
+    CHECK(largestIntersection(large[255], large) == 255);
+    CHECK(largestIntersection(large.back(), large) == 256);
     CHECK(wd::input::focusedScreen({}) == -1); // no AX queries or process inspection
 }
 

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "layout.hpp"
 #include <algorithm>
+#include <charconv>
+#include <limits>
+#include <string_view>
 #include <set>
 #include <stdexcept>
 
@@ -13,12 +16,23 @@ std::vector<DisplaySpec> homeDisplays() {
 }
 
 // A recreated virtual display can be confused with a sibling during capture
-// even when their CGDirectDisplayIDs and serials differ. Give the three slots
-// independent model identities that survive resolution and ordering changes.
+// even when their CGDirectDisplayIDs and serials differ. Reserve consecutive
+// EDID products for every canonical role, independent of track index or mode.
 std::uint32_t detail::product(const std::string& role) {
     if (role == "left") return 0x5701;
     if (role == "center") return 0x5702;
     if (role == "right") return 0x5703;
+    constexpr std::string_view prefix = "display";
+    constexpr unsigned maxOrdinal = std::numeric_limits<std::uint8_t>::max() + 1u;
+    if (role.size() > prefix.size() && role.compare(0, prefix.size(), prefix) == 0 &&
+        role[prefix.size()] != '0') {
+        unsigned ordinal{};
+        const auto end = role.data() + role.size();
+        const auto parsed = std::from_chars(role.data() + prefix.size(), end, ordinal);
+        if (parsed.ec == std::errc{} && parsed.ptr == end && ordinal >= 4 && ordinal <= maxOrdinal)
+            return 0x5700u + ordinal;
+    }
+    // Preserve legacy application-defined identities outside the canonical range.
     return 0x6000u | (serial(role) & 0x0fffu);
 }
 

@@ -44,5 +44,61 @@ int main(){
     }
     side["enabled"]=false;
     CHECK(request(2)["tracks"].toArray().at(0).toObject()["yuv444"].toBool());
+    // The highest valid channel index is 255, regardless of center's position.
+    // 256 UHD screens also exercise the removed aggregate pixel limit.
+    QVariantList inventory;
+    for(int i=0;i<WD_TRACKS;++i){
+        auto role=i==255 ? QStringLiteral("center") : QString("display%1").arg(i+2);
+        inventory << panel(role,(i%16-15)*3840,(i/16-15)*2160,3840,2160,150);
+    }
+    const auto configFor=[](const QVariantList& monitors){
+        return wd::requestedProfile({{"monitors",monitors},{"codec",2}});
+    };
+    auto full=configFor(inventory);
+    CHECK(full["tracks"].toArray().size()==WD_TRACKS);
+    CHECK(wd::validateProfile(wd::object(wd::json(full))).isEmpty());
+    CHECK(wd::json(full).size()<=WD_MAX_JSON);
+    auto extra=inventory;
+    extra << panel("display1",3840,0,1920,1080,30);
+    CHECK(!wd::validateProfile(configFor(extra)).isEmpty());
+    CHECK(!wd::validateProfile(configFor({})).isEmpty());
+    CHECK(!wd::validateProfile(configFor({portrait})).isEmpty());
+    for(const char* role:{"left","right","display1","display4","display255","display256"}){
+        auto row=panel(role,65535,-65535,1920,1080,75);
+        CHECK(wd::validateProfile(configFor({main,row})).isEmpty());
+        row["x"]=-65535; row["y"]=65535;
+        CHECK(wd::validateProfile(configFor({row,main})).isEmpty());
+        auto other=row;
+        other["x"]=1920;
+        CHECK(!wd::validateProfile(configFor({row,other,main})).isEmpty());
+    }
+    for(const char* role:{"","center","display","display0","display01","display-1","display+1","display257","Display4"})
+        CHECK(!wd::validateProfile(configFor({main,panel(role,1920,0,1920,1080,75)})).isEmpty());
+    auto fourth=panel("display4",3000,0,1920,1080,75);
+    for(const auto key:{"x","y"}){
+        auto row=fourth;
+        for(int coord:{-65536,65536}){
+            row[key]=coord;
+            CHECK(!wd::validateProfile(configFor({main,row})).isEmpty());
+        }
+        row.remove(key);
+        CHECK(!wd::validateProfile(configFor({main,row})).isEmpty());
+    }
+    for(int width:{641,5000})
+        CHECK(!wd::validateProfile(configFor({main,panel("display4",1920,0,width,1080,75)})).isEmpty());
+    CHECK(!wd::validateProfile(configFor({main,panel("display4",1920,0,3840,3840,75)})).isEmpty());
+    CHECK(!wd::validateProfile(configFor({main,panel("display4",1919,0,1920,1080,75)})).isEmpty());
+    auto pair=configFor({main,fourth});
+    auto rows=pair["tracks"].toArray();
+    auto shifted=rows[1].toObject();
+    shifted["hostX"]=65535;
+    rows[1]=shifted;pair["tracks"]=rows;
+    CHECK(!wd::validateProfile(pair).isEmpty());
+    shifted["hostY"]=-65535;
+    rows[1]=shifted;pair["tracks"]=rows;
+    CHECK(wd::validateProfile(pair).isEmpty());
+    shifted["hostX"]=65536;
+    rows[1]=shifted;pair["tracks"]=rows;
+    CHECK(!wd::validateProfile(pair).isEmpty());
     return 0;
 }

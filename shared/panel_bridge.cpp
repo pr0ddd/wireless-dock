@@ -19,7 +19,7 @@ DesktopPanel::DesktopPanel(ui::Panel& p,PanelSend fn):panel(p),send(std::move(fn
     connect(&panel,&ui::Panel::brightnessChanged,this,&DesktopPanel::refresh);
     connect(&panel,&ui::Panel::stateChanged,this,&DesktopPanel::refresh);
     connect(&panel,&ui::Panel::statsChanged,this,[this]{
-        if(online && panel.connected()) send({{"op","stats"},{"text",panel.stats().left(4096)}});
+        if(online && panel.connected()) send({{"op","stats"},{"text",panel.stats().left(256 * 1024)}});
     });
 }
 void DesktopPanel::available(bool connected){
@@ -138,7 +138,7 @@ void MacPanel::receive(const QJsonObject& message){
     if(!online) return;
     const auto op=message["op"].toString();
     if(op=="stats"){
-        if(panel.connected()) panel.setStats(message["text"].toString().left(4096));
+        if(panel.connected()) panel.setStats(message["text"].toString().left(256 * 1024));
         return;
     }
     if(op=="show"){
@@ -191,7 +191,8 @@ void MacPanel::receive(const QJsonObject& message){
     else panel.setStatus(!status.isEmpty()?status:("PC available"));
     if(!playing) panel.setStats({});
     const auto levels=data["brightness"].toObject();
-    for(auto role:{"left","center","right"}){
+    for(const auto& item:panel.settings()["monitors"].toList()){
+        const auto role=item.toMap()["role"].toString();
         const int percent=levels[role].toInt(-1);
         panel.setBrightness(role,percent>=0 && percent<=100 ? percent : -1);
     }

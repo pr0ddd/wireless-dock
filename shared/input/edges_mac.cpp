@@ -24,9 +24,12 @@ std::optional<QPoint> cursorPoint() {
 // Only inspect all screens on a prospective crossing. Display changes or an
 // additional monitor adjacent to the edge must take priority over a shortcut.
 bool stillValid(const detail::EdgeJump &jump) {
-    CGDirectDisplayID ids[32]{};
     uint32_t count = 0;
-    if (CGGetActiveDisplayList(32, ids, &count) != kCGErrorSuccess || count >= 32) return false;
+    if (CGGetActiveDisplayList(0, nullptr, &count) != kCGErrorSuccess || !count) return false;
+    std::vector<CGDirectDisplayID> ids(count + 1);
+    // One spare entry detects growth during enumeration without truncating the desktop.
+    if (CGGetActiveDisplayList(uint32_t(ids.size()), ids.data(), &count) != kCGErrorSuccess ||
+        count >= ids.size()) return false;
     bool source = false, destination = false;
     for (uint32_t i = 0; i < count; ++i) {
         const auto bounds = CGDisplayBounds(ids[i]);
@@ -50,6 +53,16 @@ struct EdgeBridge::Impl {
     Impl() {
         timer.setTimerType(Qt::PreciseTimer);
         QObject::connect(&timer, &QTimer::timeout, &timer, [this] { tick(); });
+    }
+
+    void install(detail::EdgeRoutes next) {
+        timer.stop();
+        routes = std::move(next);
+        last.reset();
+        lastMoved = 0;
+        if (!routes.enabled()) return;
+        clock.start();
+        timer.start(8);
     }
 
     void tick() {
@@ -81,19 +94,16 @@ struct EdgeBridge::Impl {
 EdgeBridge::EdgeBridge() : d(std::make_unique<Impl>()) {}
 EdgeBridge::~EdgeBridge() = default;
 
+void EdgeBridge::configure(QRect mac, const std::vector<QRect> &areas, QRect center) {
+    d->install(detail::EdgeRoutes(mac, areas, center));
+}
+
 void EdgeBridge::configure(QRect mac, QRect left, QRect right, QRect center) {
-    stop();
-    d->routes = detail::EdgeRoutes(mac, left, right, center);
-    if (!d->routes.enabled()) return;
-    d->clock.start();
-    d->timer.start(8);
+    d->install(detail::EdgeRoutes(mac, left, right, center));
 }
 
 void EdgeBridge::stop() {
-    d->timer.stop();
-    d->routes = {};
-    d->last.reset();
-    d->lastMoved = 0;
+    d->install({});
 }
 
 } // namespace wd::input

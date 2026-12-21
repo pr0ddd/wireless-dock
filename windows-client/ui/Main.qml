@@ -18,7 +18,9 @@ ApplicationWindow {
     font.family: Qt.platform.os === "windows" ? "Segoe UI Variable" : Qt.application.font.family
     font.pixelSize: 14
     property int page: 0
-    property int activeMonitor: 1
+    // The compact editor and the map share a persistent identity. Physical
+    // order can change as a display appears to the left of the current one.
+    property string selectedRole: "center"
     property bool inputPending: false
     readonly property bool editingPending: inputPending || customRate.opened || board.moving >= 0 || vol.pressed
     readonly property bool edited: dock.dirty || inputPending
@@ -26,10 +28,50 @@ ApplicationWindow {
     readonly property bool canCommand: online && (!dock.remote || !dock.busy)
     readonly property var cfg: dock.config
     readonly property var monitors: cfg.monitors
-    readonly property bool laptop: activeMonitor === 3
-    readonly property var monitor: laptop ? cfg.macbook : monitors[activeMonitor]
+    readonly property int macIndex: monitors.length
+    readonly property int centerIndex: Math.max(0, monitors.findIndex(m => m.role === "center"))
+    readonly property var centerDisplay: monitors[centerIndex]
+    readonly property bool canonical: monitors.map(m => m.role).join(",") === "left,center,right"
+    readonly property string topology: JSON.stringify(monitors.map(m => [m.role, m.screen, m.present]))
+    readonly property int activeMonitor: {
+        if (selectedRole === "macbook") return macIndex
+        const index = monitors.findIndex(m => m.role === selectedRole)
+        return index < 0 ? centerIndex : index
+    }
+    readonly property bool laptop: activeMonitor === macIndex
+    readonly property var monitor: laptop ? cfg.macbook : (monitors[activeMonitor] || centerDisplay)
     readonly property int outputIndex: laptop ? -1 : dock.displays.findIndex(s => s.name === monitor.screen)
-    readonly property var tiles: [monitors[0], monitors[1], monitors[2], cfg.macbook]
+    readonly property var tiles: monitors.concat([cfg.macbook])
+    onTopologyChanged: {
+        if (selectedRole !== "macbook" && !monitors.some(m => m.role === selectedRole))
+            selectedRole = "center"
+        if (inputPending && page === 0) {
+            // A focus loss normally commits the field. Cancel a pending edit
+            // when its inventory changes instead of writing to a new slot.
+            if (activeFocusItem && activeFocusItem.capturedOwner !== undefined)
+                activeFocusItem.capturedOwner = ""
+            inputPending = false
+            scene.forceActiveFocus()
+        }
+    }
+    function selectTile(index) {
+        if (index < 0 || index > macIndex) return
+        if (!board.activeFocus && inputPending) scene.forceActiveFocus()
+        selectedRole = index === macIndex ? "macbook" : monitors[index].role
+    }
+    function targetRows(index) {
+        if (index < 0) return monitors.filter(m => m.enabled)
+        return monitors[index] && monitors[index].enabled ? [monitors[index]] : []
+    }
+    function displayName(m, index) {
+        if (canonical) return ["Left", "Center", "Right"][index]
+        const label = (m.screen || "").trim()
+        const windows = label.match(/(?:^|\\)DISPLAY(\d+)$/i)
+        if (windows) return "Display " + windows[1]
+        if (!label || monitors.some((other,i) => i !== index && other.screen === m.screen))
+            return "Display " + (index + 1)
+        return label
+    }
     readonly property bool dark: cfg.dark
     property bool individual: false
     readonly property bool locked: dock.busy || dock.connected
@@ -45,12 +87,12 @@ ApplicationWindow {
     readonly property color actionText: dark ? "#062533" : "#ffffff"
     readonly property color danger: dark ? "#ffac9f" : "#b32728"
     readonly property color live: dark ? "#56e0b0" : "#008353"
-    readonly property var roles: ["Left", "Center", "Right", "MacBook"]
+    readonly property var roles: monitors.map((m,i) => displayName(m,i)).concat(["MacBook"])
     readonly property int totalMbps: monitors.reduce((sum,m) => sum + (m.enabled ? m.bitrate / 1000000 : 0), 0)
     readonly property var screenChoices: {
         let options = ["Auto"]
         for (let i = 0; i < dock.displays.length; ++i)
-            options.push((dock.displays.length === 3 ? roles[i] + "  ·  " : "") + dock.displays[i].label)
+            options.push((canonical && dock.displays.length === monitors.length ? roles[i] + "  ·  " : "") + dock.displays[i].label)
         for (const display of dock.displays)
             if (display.name === monitor.screen && monitor.autoScreen) options[0] += "   ·   " + display.label
         if (!monitor.present) options[0] += "   ·   No screen"
@@ -153,23 +195,31 @@ ApplicationWindow {
         required property int low
         required property int high
         property int step: 1
+        property string editOwner: ""
+        property string capturedOwner: ""
         signal edited(int next)
         horizontalAlignment: Text.AlignHCenter
         text: String(current)
         validator: IntValidator { bottom: num.low; top: num.high; locale: "C" }
         onEditingFinished: {
             const parsed = Number(text)
-            if (acceptableInput && Number.isInteger(parsed) && parsed !== current) edited(parsed)
+            if (capturedOwner === editOwner && acceptableInput && Number.isInteger(parsed) && parsed !== current)
+                edited(parsed)
             text = Qt.binding(() => String(current))
             win.inputPending = false
         }
         Keys.onUpPressed: edited(Math.min(high, current + step))
         Keys.onDownPressed: edited(Math.max(low, current - step))
-        onTextEdited: win.inputPending = text !== String(current)
+        onTextEdited: {
+            capturedOwner = editOwner
+            win.inputPending = text !== String(current)
+        }
         onActiveFocusChanged: {
-            if (activeFocus) selectAll()
-            else {
-                if (win.inputPending && acceptableInput) edited(Number(text))
+            if (activeFocus) {
+                capturedOwner = editOwner
+                selectAll()
+            } else {
+                if (capturedOwner === editOwner && win.inputPending && acceptableInput) edited(Number(text))
                 text = Qt.binding(() => String(current))
                 win.inputPending = false
             }
@@ -180,6 +230,13 @@ ApplicationWindow {
         required property int selection
         property int popupWidth: width
         currentIndex: selection
+        // A popup opened for an old list must never edit its replacement.
+        Connections {
+            target: win
+            function onTopologyChanged() {
+                if (c.popup.visible) c.popup.close()
+            }
+        }
         // QQuickComboBox resets the index to zero when its data model changes.
         // Language changes and hot-plug events can update the labels alone.
         onModelChanged: Qt.callLater(restoreSelection)
@@ -241,19 +298,19 @@ ApplicationWindow {
         readonly property string key: frames ? "fps" : "bitrate"
         readonly property var choices: frames ? [30, 45, 60, 90, 120, 144, 165, 240]
                                              : [15, 20, 30, 45, 50, 60, 75, 90, 100, 120, 150, 200]
+        readonly property var rows: win.targetRows(target)
         readonly property real amount: {
-            const rows = target < 0 ? win.monitors.filter(m => m.enabled) : [win.monitors[target]]
             if (!rows.length || rows.some(m => m[key] !== rows[0][key])) return 0
             return rows[0][key] / (frames ? 1 : 1000000)
         }
         objectName: key + (target < 0 ? "" : target)
-        enabled: target < 0 || win.monitors[target].enabled
+        enabled: rows.length > 0
         Layout.fillWidth: true
         Layout.preferredWidth: 160
         Layout.minimumWidth: 116
         model: choices.map(n => n + " " + unit).concat(["Custom…"])
         selection: choices.indexOf(amount)
-        displayText: !enabled && target >= 0 && !win.monitors[target].enabled ? "Off" :
+        displayText: !rows.length ? "Off" :
                      amount ? amount + " " + unit : "Mixed"
         Accessible.name: (target < 0 ? "All displays" : win.roles[target]) + (frames ? " frame rate" : " bitrate")
         onActivated: (i) => {
@@ -292,15 +349,15 @@ ApplicationWindow {
         required property int target
         required property bool chroma
         readonly property string key: chroma ? "yuv444" : "hidpi"
-        readonly property var rows: target < 0 ? win.monitors.filter(m => m.enabled) : [win.monitors[target]]
+        readonly property var rows: win.targetRows(target)
         objectName: key + (target < 0 ? "" : target)
-        enabled: target < 0 || win.monitors[target].enabled
+        enabled: rows.length > 0
         Layout.fillWidth: true
         Layout.preferredWidth: 160
         Layout.minimumWidth: 116
         model: chroma ? ["4:2:0", "4:4:4"] : ["1×", "HiDPI 2×"]
         selection: !rows.length || rows.some(m => m[key] !== rows[0][key]) ? -1 : Number(rows[0][key])
-        displayText: target >= 0 && !win.monitors[target].enabled ? "Off" :
+        displayText: !rows.length ? "Off" :
                      selection < 0 ? "Mixed" : model[selection]
         Accessible.name: (target < 0 ? "All displays" : win.roles[target]) + (chroma ? " chroma" : " scaling")
         onActivated: (i) => {
@@ -316,10 +373,11 @@ ApplicationWindow {
         Layout.fillWidth: true
         Layout.preferredWidth: 100
         current: win.monitor[field]
-        low: position ? -8192 : 640
-        high: position ? 8192 : 3840
+        editOwner: win.topology + "|" + win.selectedRole
+        low: position ? -65535 : 640
+        high: position ? 65535 : 3840
         step: position ? 1 : 2
-        enabled: position ? win.activeMonitor !== 1 && win.monitor.enabled : !win.laptop
+        enabled: position ? win.activeMonitor !== win.centerIndex && win.monitor.enabled : !win.laptop
         Accessible.name: field
         onEdited: (next) => dock.edit(win.activeMonitor, field, next)
     }
@@ -562,20 +620,21 @@ ApplicationWindow {
                                 Pick {
                                     id: presets
                                     objectName: "presets"
+                                    visible: !win.individual || win.canonical
                                     Layout.preferredWidth: 124
                                     popupWidth: 268
                                     selection: -1
                                     displayText: "Presets"
                                     Accessible.name: "Stream presets"
                                     readonly property var pairs: [[60,30], [90,45], [120,60], [120,75], [144,90]]
-                                    model: win.individual ?
+                                    model: win.individual && win.canonical ?
                                         ["45 / 60 / 45 FPS", "60 / 120 / 60 FPS", "144 / 240 / 144 FPS  ·  HEVC",
                                          "30 / 60 / 30 Mbps", "45 / 90 / 45 Mbps", "60 / 120 / 60 Mbps", "75 / 150 / 75 Mbps"] :
                                         pairs.map(p => p[0] + " FPS   ·   " + p[1] + " Mbps")
                                     onActivated: (i) => {
                                         if (!win.individual) dock.setRates(-1, pairs[i][0], pairs[i][1])
-                                        else if (i < 3) dock.preset([0,1,4][i])
-                                        else dock.selectBitrate(i - 3)
+                                        else if (win.canonical && i < 3) dock.preset([0,1,4][i])
+                                        else if (win.canonical) dock.selectBitrate(i - 3)
                                         restoreSelection()
                                     }
                                 }
@@ -594,37 +653,90 @@ ApplicationWindow {
                                 FormatPick { target: -1; chroma: false }
                             }
                             GridLayout {
-                                visible: win.individual
+                                visible: win.individual && win.canonical
                                 Layout.fillWidth: true
                                 columns: 4; columnSpacing: 12; rowSpacing: 7
                                 Item { implicitWidth: 98 }
                                 Repeater {
-                                    model: 3
+                                    model: win.canonical ? win.monitors.length : 0
                                     Caption {
                                         required property int index
                                         text: win.roles[index]
-                                        color: win.monitors[index].enabled ? win.fg : win.muted
+                                        color: win.monitors[index]?.enabled ? win.fg : win.muted
                                     }
                                 }
                                 LabelText { text: "Frame rate" }
                                 Repeater {
-                                    model: 3
+                                    model: win.canonical ? win.monitors.length : 0
                                     RatePick { required property int index; target: index; frames: true }
                                 }
                                 LabelText { text: "Bitrate" }
                                 Repeater {
-                                    model: 3
+                                    model: win.canonical ? win.monitors.length : 0
                                     RatePick { required property int index; target: index; frames: false }
                                 }
                                 LabelText { text: "Chroma" }
                                 Repeater {
-                                    model: 3
+                                    model: win.canonical ? win.monitors.length : 0
                                     FormatPick { required property int index; target: index; chroma: true }
                                 }
                                 LabelText { text: "Scaling" }
                                 Repeater {
-                                    model: 3
+                                    model: win.canonical ? win.monitors.length : 0
                                     FormatPick { required property int index; target: index; chroma: false }
+                                }
+                            }
+                            // Rows keep all four controls aligned on desks with any
+                            // number of screens, even in the narrow settings window.
+                            ColumnLayout {
+                                visible: win.individual && !win.canonical
+                                Layout.fillWidth: true
+                                spacing: 7
+                                SettingsRow {
+                                    spacing: win.width < 900 ? 8 : 12
+                                    Repeater {
+                                        model: ["Display", "Frame rate", "Bitrate", "Chroma", "Scaling"]
+                                        Caption {
+                                            required property string modelData
+                                            Layout.fillWidth: true
+                                            Layout.preferredWidth: 160
+                                            Layout.minimumWidth: 116
+                                            text: modelData
+                                        }
+                                    }
+                                }
+                                Repeater {
+                                    model: win.canonical ? 0 : win.monitors.length
+                                    SettingsRow {
+                                        id: displayRow
+                                        required property int index
+                                        spacing: win.width < 900 ? 8 : 12
+                                        ButtonBase {
+                                            id: rowButton
+                                            objectName: "streamDisplay" + displayRow.index
+                                            Layout.fillWidth: true
+                                            Layout.preferredWidth: 160
+                                            Layout.minimumWidth: 116
+                                            leftPadding: 8; rightPadding: 8
+                                            text: win.roles[displayRow.index] || ""
+                                            subtle: win.activeMonitor !== displayRow.index
+                                            contentItem: LabelText {
+                                                text: rowButton.text
+                                                color: rowButton.subtle && !rowButton.hovered ? win.fg : win.accent
+                                                font.weight: Font.Medium
+                                            }
+                                            Accessible.name: "Select " + text
+                                            Accessible.checkable: true
+                                            Accessible.checked: win.activeMonitor === displayRow.index
+                                            ToolTip.visible: hovered && contentItem.truncated
+                                            ToolTip.text: text
+                                            onClicked: win.selectTile(displayRow.index)
+                                        }
+                                        RatePick { target: displayRow.index; frames: true }
+                                        RatePick { target: displayRow.index; frames: false }
+                                        FormatPick { target: displayRow.index; chroma: true }
+                                        FormatPick { target: displayRow.index; chroma: false }
+                                    }
                                 }
                             }
                         }
@@ -656,7 +768,10 @@ ApplicationWindow {
                                 }
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: Math.max(302, viewport.height - ratesBlock.height - (dock.remote ? 114 : 166))
+                                    readonly property bool compact: win.individual && !win.canonical && win.monitors.length >= 4
+                                    Layout.preferredHeight: Math.max(compact ? 166 : 302,
+                                        viewport.height - ratesBlock.height - (dock.remote ? 114 : 166))
+                                    Layout.maximumHeight: compact ? Layout.preferredHeight : Infinity
                                     radius: 11
                                     color: win.dark ? "#0e151a" : "#e4edf2"
                                     border.color: win.line
@@ -673,10 +788,7 @@ ApplicationWindow {
                                         timing: win.timing
                                         accent: win.accent
                                         active: win.activeMonitor
-                                        onSelected: (index) => {
-                                            if (!board.activeFocus && win.inputPending) scene.forceActiveFocus()
-                                            win.activeMonitor = index
-                                        }
+                                        onSelected: (index) => win.selectTile(index)
                                     }
                                 }
                             }
@@ -689,9 +801,26 @@ ApplicationWindow {
                                 spacing: 12
                                 SettingsRow {
                                     Layout.preferredHeight: 38
-                                    Title { objectName: "selectedDisplay"; text: win.roles[win.activeMonitor] }
+                                    Title {
+                                        objectName: "selectedDisplay"
+                                        visible: win.canonical
+                                        text: win.roles[win.activeMonitor] || ""
+                                    }
+                                    Pick {
+                                        objectName: "displaySelector"
+                                        visible: !win.canonical
+                                        Layout.fillWidth: true
+                                        popupWidth: Math.max(260, width)
+                                        model: win.roles
+                                        selection: win.activeMonitor
+                                        onActivated: (i) => win.selectTile(i)
+                                        Accessible.name: "Edit display"
+                                        ToolTip.visible: hovered && contentItem.truncated
+                                        ToolTip.text: displayText
+                                    }
                                     Caption {
                                         objectName: "assignedOutput"
+                                        visible: win.canonical
                                         Layout.fillWidth: true
                                         text: win.laptop ? "" : win.outputIndex < 0 ? "Unassigned" :
                                               dock.displays[win.outputIndex].name
@@ -701,14 +830,15 @@ ApplicationWindow {
                                     }
                                     Check {
                                         objectName: "enabled"
-                                        visible: win.activeMonitor === 0 || win.activeMonitor === 2
+                                        visible: !win.laptop && win.activeMonitor !== win.centerIndex
                                         text: checked ? "On" : "Off"
                                         checked: win.monitor.enabled
                                         onClicked: dock.edit(win.activeMonitor, "enabled", checked)
                                     }
                                     Caption {
-                                        visible: win.laptop || (win.activeMonitor === 1 && !win.cfg.macbook.enabled)
-                                        text: win.monitor.enabled ? "Primary" : "Off"
+                                        visible: win.laptop || (win.activeMonitor === win.centerIndex &&
+                                                 (!win.cfg.macbook.enabled || !win.monitor.present))
+                                        text: !win.laptop && !win.monitor.present ? "Offline" : win.monitor.enabled ? "Primary" : "Off"
                                     }
                                 }
                                 RowLayout {
@@ -804,7 +934,8 @@ ApplicationWindow {
                                     visible: win.laptop && win.monitor.enabled
                                     Layout.fillWidth: true
                                     text: "Center below"
-                                    onClicked: dock.moveMonitor(3, Math.trunc((win.monitors[1].width - win.cfg.macbook.width)/2), win.monitors[1].height, 0)
+                                    onClicked: dock.moveMonitor(win.macIndex, Math.trunc((win.centerDisplay.width - win.cfg.macbook.width)/2),
+                                                                win.centerDisplay.height, 0)
                                 }
                                 ColumnLayout {
                                     visible: !win.laptop
@@ -1167,12 +1298,20 @@ ApplicationWindow {
     Sheet {
         id: customRate
         width: 340
-        property int target: -1
+        property string role: ""
+        property string owner: ""
+        property string displayLabel: ""
+        readonly property int target: role === "" ? -1 : win.monitors.findIndex(m => m.role === role)
+        readonly property bool stale: role === "" ? owner !== win.topology :
+            target < 0 || !win.monitors[target]?.enabled || owner !== win.monitors[target].screen
         property bool frames: false
         readonly property int low: frames ? 24 : 5
         readonly property int high: frames ? 240 : 200
         function begin(index, isFps, current) {
-            target = index
+            if (index >= win.monitors.length) return
+            role = index < 0 ? "" : win.monitors[index].role
+            owner = index < 0 ? win.topology : win.monitors[index].screen
+            displayLabel = index < 0 ? "All displays" : win.roles[index]
             frames = isFps
             valueField.text = current ? String(current) : ""
             open()
@@ -1188,8 +1327,15 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             spacing: 16
             Title {
-                text: (customRate.target < 0 ? "All displays" : win.roles[customRate.target])
-                    + (customRate.frames ? " · Frame rate" : " · Bitrate")
+                Layout.fillWidth: true
+                text: customRate.displayLabel + (customRate.frames ? " · Frame rate" : " · Bitrate")
+            }
+            Caption {
+                Layout.fillWidth: true
+                text: "Displays changed. Select the display again to edit this value."
+                visible: customRate.stale
+                color: win.danger
+                wrapMode: Text.Wrap
             }
             SettingsRow {
                 Field {
@@ -1209,7 +1355,7 @@ ApplicationWindow {
                 ButtonBase {
                     id: saveRate
                     text: "Set"
-                    enabled: win.canCommand && valueField.acceptableInput && Number.isInteger(Number(valueField.text))
+                    enabled: win.canCommand && !customRate.stale && valueField.acceptableInput && Number.isInteger(Number(valueField.text))
                     prominent: true
                     onClicked: customRate.commit()
                 }

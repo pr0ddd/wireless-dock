@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "wd_ui.hpp"
 #include "remote_profile.hpp"
+#include "monitor_profile.hpp"
 #include "../bitrates.hpp"
 
 #include <QApplication>
@@ -28,20 +29,15 @@ static void initDockResources() {
 
 namespace wd::ui {
 namespace {
-constexpr int Center = 1;
-constexpr int Mac = 3;
+using namespace monitor;
 constexpr int MaxProfiles = 32;
-constexpr int Mbps = 1000000;
 struct Preset {
-    int fps[3];
+    int side, center;
     int codec; // 0 keeps the user's current selection
+    int rate(const QVariantMap& row) const { return row["role"] == "center" ? center : side; }
 };
 constexpr std::array<Preset, 5> presets{{
-    {{45, 60, 45}, 0},
-    {{60, 120, 60}, 0},
-    {{90, 90, 90}, 0},
-    {{120, 120, 120}, 0},
-    {{144, 240, 144}, 2}
+    {45, 60, 0}, {60, 120, 0}, {90, 90, 0}, {120, 120, 0}, {144, 240, 2}
 }};
 
 QIcon logo() {
@@ -66,12 +62,6 @@ QIcon logo() {
 }
 
 QVariantMap defaults() {
-    const auto monitor = [](QString role, int x, int y, int w, int h, int fps, int mbps) {
-        return QVariantMap{{"role", role}, {"x", x}, {"y", y}, {"width", w}, {"height", h},
-                            {"fps", fps}, {"bitrate", mbps * Mbps}, {"screen", QString()},
-                            {"serial", QString()}, {"enabled", true}, {"rotation", role == "right" ? 90 : 0},
-                            {"yuv444", false}, {"hidpi", false}};
-    };
     return {
         {"host", QString()}, {"port", 49829}, {"autoConnect", false},
         {"viewOnly", false}, {"relative", false}, {"localCursor", false},
@@ -79,39 +69,25 @@ QVariantMap defaults() {
         {"grace", 15}, {"codec", 0}, {"remap", QVariantMap()},
         {"hotkeys", QStringList{"Ctrl+Alt+F12", "Ctrl+Alt+F11", "Ctrl+Alt+F10", "Ctrl+Alt+F9"}},
         {"macbook", QVariantMap{{"x", 204}, {"y", 1080}, {"width", 1512}, {"height", 982}, {"enabled", true}}},
-        {"monitors", QVariantList{monitor("left", -1920, 0, 1920, 1080, 60, 30),
-                                  monitor("center", 0, 0, 1920, 1080, 120, 60),
-                                  monitor("right", 1920, -416, 1080, 1920, 60, 30)}}
+        {"monitors", QVariantList{}}
     };
 }
 
 bool validProfile(const QVariantMap& config) {
-    if (config["hotkeys"].toStringList().size() != 4) return false;
-    const auto expected = defaults()["monitors"].toList();
-    const auto list = config["monitors"].toList();
-    if (list.size() != expected.size()) return false;
-    for (int i = 0; i < list.size(); ++i) {
-        auto mon = list[i].toMap();
-        if (mon["role"] != expected[i].toMap()["role"]) return false;
-        if (i == Center && (!mon["enabled"].toBool() || mon["x"].toInt() || mon["y"].toInt())) return false;
-        for (auto k : {"x", "y"}) if (mon[k].toInt() < -8192 || mon[k].toInt() > 8192) return false;
-        for (auto k : {"width", "height"}) if (mon[k].toInt() < 640 || mon[k].toInt() > 3840) return false;
-    }
-    return true;
-}
-
-QRect bounds(const QVariantMap& m) {
-    return {m["x"].toInt(), m["y"].toInt(), m["width"].toInt(), m["height"].toInt()};
+    return config["hotkeys"].toStringList().size() == 4 && validRows(config["monitors"].toList());
 }
 
 QVariantList screenInfo() {
     auto screens = QGuiApplication::screens();
     std::stable_sort(screens.begin(), screens.end(), [](const QScreen* a, const QScreen* b) {
-        return a->geometry().x() < b->geometry().x();
+        if (a->geometry().x() != b->geometry().x()) return a->geometry().x() < b->geometry().x();
+        if (a->geometry().y() != b->geometry().y()) return a->geometry().y() < b->geometry().y();
+        return a->name() < b->name();
     });
     QVariantList list;
     for (QScreen* s : screens) {
         const auto size = s->size() * s->devicePixelRatio();
+        if (size.isEmpty()) continue;
         const int orientation = size.width() < size.height() ? 90 : 0;
         const QString label = QString("%1%2×%3  ·  %4 Hz  ·  %5%")
                 .arg(s->name().isEmpty() ? QString() : s->name() + "  ·  ").arg(size.width()).arg(size.height()).arg(qRound(s->refreshRate()))
@@ -124,56 +100,6 @@ QVariantList screenInfo() {
     return list;
 }
 
-// Prefer serial numbers for manual choices. On a three-display desk, an
-// explicit assignment must not silently move a different automatic role.
-QVariantList resolve(QVariantList monitors, const QVariantList& screens) {
-    int primary = 0;
-    for (int i = 0; i < screens.size(); ++i)
-        if (screens[i].toMap()["primary"].toBool()) primary = i;
-    // A three-panel desk can have Windows primary on the left. Keep the 240 Hz
-    // middle panel mapped to the Mac primary in spatial order.
-    if (screens.size() == 3) primary = 1;
-    QSet<int> reserved;
-    std::array<int, 3> match{-1, -1, -1};
-    for (int i = 0; i < 3; ++i) {
-        const auto mon = monitors[i].toMap();
-        if (mon["screen"].toString().isEmpty()) continue;
-        for (int j = 0; j < screens.size(); ++j) {
-            const auto s = screens[j].toMap();
-            if ((!mon["serial"].toString().isEmpty() && mon["serial"] == s["serial"]) ||
-                (mon["serial"].toString().isEmpty() && mon["screen"] == s["name"])) {
-                match[i] = j;
-                if (mon["screen"] == s["name"]) break;
-            }
-        }
-        if (match[i] >= 0 && mon["enabled"].toBool()) reserved.insert(match[i]);
-    }
-    const bool onlyRight = screens.size() == 2 && primary == 0;
-    for (int i : {Center, onlyRight ? 2 : 0, onlyRight ? 0 : 2}) {
-        auto mon = monitors[i].toMap();
-        const bool automatic = mon["screen"].toString().isEmpty();
-        if (automatic && screens.size() == 3) {
-            match[i] = i;
-        } else if (automatic) {
-            int best = 100000;
-            for (int j = 0; j < screens.size(); ++j) {
-                if (reserved.contains(j)) continue;
-                int score = qAbs(j - primary);
-                if (i == 0 && j >= primary) score += 100;
-                if (i == 2 && j <= primary) score += 100;
-                if (i != Center && ((i == 2) != (screens[j].toMap()["orientation"].toInt() == 90))) score += 20;
-                if (score < best) { match[i] = j; best = score; }
-            }
-            if (match[i] >= 0) reserved.insert(match[i]);
-        }
-        mon["autoScreen"] = automatic;
-        mon["present"] = match[i] >= 0;
-        if (match[i] >= 0) mon["screen"] = screens[match[i]].toMap()["name"];
-        mon.remove("serial");
-        monitors[i] = mon;
-    }
-    return monitors;
-}
 } // namespace
 
 struct Panel::Impl {
@@ -227,39 +153,27 @@ Panel::Panel(QObject* parent, bool remoteEditor, bool background) : QObject(pare
         for (int i = 0; i < rows.size(); ++i) {
             auto m = rows[i].toMap();
             if (!m.contains("rotation")) {
-                m["rotation"] = i == 2 ? 90 : 0;
-                if (i == 2 && m["width"].toInt() == 1920 && m["height"].toInt() == 1080) {
+                m["rotation"] = m["role"] == "right" ? 90 : 0;
+                if (m["role"] == "right" && m["width"].toInt() == 1920 && m["height"].toInt() == 1080) {
                     m["width"] = 1080;
                     m["height"] = 1920;
                     if (m["y"].toInt() == 0) m["y"] = -416;
                 }
             }
+            for (auto key : {"screen", "serial"})
+                if (!m.contains(key)) m[key] = QString();
             // Profiles with rotation can also predate per-display text options.
             for (auto key : {"yuv444", "hidpi"})
                 if (!m.contains(key)) m[key] = false;
             rows[i] = m;
         }
         map["monitors"] = rows;
+        adapt(map, d->screens);
         d->profiles[it.key()] = map;
     }
     if (d->profiles.isEmpty()) {
         auto config = defaults();
-        auto monitors = config["monitors"].toList();
-        const auto resolved = resolve(monitors, d->screens);
-        for (int i : {0, 2}) {
-            auto m = monitors[i].toMap();
-            m["enabled"] = resolved[i].toMap()["present"];
-            monitors[i] = m;
-        }
-        if (d->screens.size()==3) {
-            for(int i=0;i<3;i++){
-                auto m=monitors[i].toMap();
-                m["fps"]=90;
-                m["bitrate"]=45000000;
-                monitors[i]=m;
-            }
-        }
-        config["monitors"] = monitors;
+        adapt(config, d->screens);
         d->profiles["Home"] = config;
     }
     d->profile = stored["active"].toString();
@@ -333,17 +247,18 @@ bool Panel::applyRemote(const QVariantMap& config, QString& error) {
     // disabled assignment is allowed to outlive a temporarily absent device.
     auto rows = d->current["monitors"].toList();
     const auto incoming = config["monitors"].toList();
+    if (incoming.size() != rows.size()) return reject("Monitor inventory changed on PC");
     for (int i = 0; i < rows.size(); ++i) {
         auto row = rows[i].toMap();
-        const auto requested = incoming[i].toMap();
+        const int match = roleIndex(incoming, row["role"].toString());
+        if (match < 0) return reject("Monitor roles changed on PC");
+        const auto requested = incoming.at(match).toMap();
         if (!requested["screen"].toString().isEmpty() &&
             (requested["screen"] != row["screen"] || requested["serial"] != row["serial"])) {
-            bool found = false;
-            for (const auto& device : d->screens) {
-                const auto screen = device.toMap();
-                if (requested["screen"] == screen["name"] && requested["serial"] == screen["serial"]) found = true;
-            }
-            if (!found) return reject("Display no longer available on PC");
+            const int output = findScreen(d->screens, requested["screen"].toString(), requested["serial"].toString());
+            if (output < 0 || requested["screen"] != d->screens.at(output).toMap()["name"] ||
+                requested["serial"].toString() != uniqueSerial(d->screens, output))
+                return reject("Display no longer available on PC");
         }
         row.insert(requested);
         rows[i] = row;
@@ -508,13 +423,19 @@ bool Panel::connected() const { return d->connected; }
 bool Panel::busy() const { return d->busy; }
 bool Panel::hasTray() const { return !remote() && d->local->tray.isVisible(); }
 
+int Panel::centerIndex() const { return roleIndex(d->current["monitors"].toList(), "center"); }
+int Panel::macIndex() const { return int(d->current["monitors"].toList().size()); }
+
 QVariantMap Panel::resolveConfig(QVariantMap config) const {
+    // The local inventory and inactive desks never enter a session or the wire.
+    config.remove("inventory");
+    config.remove("desks");
     if (config["viewOnly"].toBool() || config["relative"].toBool()) config["localCursor"] = false;
     auto list = resolve(config["monitors"].toList(), d->screens);
     config["monitors"] = list;
     auto mac = config["macbook"].toMap();
     const auto panel = bounds(mac);
-    const auto center = bounds(list[Center].toMap());
+    const auto center = bounds(list.value(roleIndex(list, "center")).toMap());
     int x = panel.x(), y = panel.y();
     // Keep the laptop attached to the same edge after a scale or lid change.
     if (x == (center.width() - panel.width()) / 2) x = (center.width() - d->macSize.width()) / 2;
@@ -552,8 +473,17 @@ QString Panel::draftValidation() const { return validate(draft()); }
 QString Panel::validate(const QVariantMap& config) const {
     QSet<QString> assigned;
     QList<QRect> occupied;
-    int total = 0;
-    for (const auto& value : config["monitors"].toList()) {
+    const auto rows = config["monitors"].toList();
+    if (d->screens.isEmpty() || rows.size() != d->screens.size() || !validRows(rows))
+        return "Select an available screen for each monitor.";
+    QSet<QString> deviceNames;
+    for (const auto& item : d->screens) {
+        const auto name = item.toMap()["name"].toString();
+        if ((name.isEmpty() && d->screens.size() > 1) || deviceNames.contains(name))
+            return "Screen names must uniquely identify the connected displays.";
+        deviceNames.insert(name);
+    }
+    for (const auto& value : rows) {
         const auto m = value.toMap();
         if (!m["enabled"].toBool()) continue;
         const int codec = config["codec"].toInt();
@@ -567,9 +497,7 @@ QString Panel::validate(const QVariantMap& config) const {
         assigned.insert(name);
         const auto rect = bounds(m);
         const auto area = rect.width() * rect.height();
-        total += area;
-        if (area > 8300000 || total > 12500000)
-            return "Limit of 8.3 MP per display and 12.5 MP per session.";
+        if (area > 8300000) return "Limit of 8.3 MP per display.";
         for (const auto& existing : occupied)
             if (rect.intersects(existing))
                 return "Move the monitors apart to remove overlap.";
@@ -583,15 +511,7 @@ QString Panel::validate(const QVariantMap& config) const {
                 return "MacBook overlaps a display. Move it to an edge.";
         occupied.append(laptop);
     }
-    // A continuous work area must have a non-zero shared edge, not just a corner.
-    QSet<int> joined{0};
-    for (int pass = 0; pass < occupied.size(); ++pass)
-        for (int i = 0; i < occupied.size(); ++i)
-            for (int j = 0; j < occupied.size(); ++j)
-                if (joined.contains(i) &&
-                    (occupied[i].adjusted(-1, 0, 1, 0).intersects(occupied[j]) ||
-                     occupied[i].adjusted(0, -1, 0, 1).intersects(occupied[j]))) joined.insert(j);
-    if (joined.size() != occupied.size())
+    if (!connectedTiles(occupied))
         return "Join the display edges so the pointer can move between screens.";
     if (!config["outputId"].toString().isEmpty() && config["audio"].toBool()) {
         for (const auto& item : outputs()) if (item.toMap()["id"] == config["outputId"]) return {};
@@ -612,8 +532,26 @@ void Panel::watchScreens() {
 void Panel::refresh() {
     if (remote()) return;
     const auto screens = screenInfo();
-    if (screens != d->screens) clearBrightness();
-    d->screens = screens;
+    if (screens != d->screens) {
+        clearBrightness();
+        setLiveFormats({});
+        if (inventory(screens) != inventory(d->screens)) {
+            auto refreshProfiles = [&](QVariantMap profiles) {
+                for (auto it = profiles.begin(); it != profiles.end(); ++it) {
+                    auto profile = it.value().toMap();
+                    adapt(profile, screens);
+                    it.value() = profile;
+                }
+                return profiles;
+            };
+            // Reconcile both independently. Hotplug must neither apply a draft
+            // nor make a previously clean profile appear edited.
+            d->profiles = refreshProfiles(d->profiles);
+            d->applied["profiles"] = refreshProfiles(d->applied["profiles"].toMap());
+            d->current = d->profiles[d->profile].toMap();
+        }
+        d->screens = screens;
+    }
     Q_EMIT devicesChanged();
     Q_EMIT draftChanged();
     Q_EMIT settingsChanged();
@@ -679,25 +617,6 @@ void Panel::change(const QString& key, const QVariant& value) {
     updateDraft();
 }
 
-namespace {
-// Resize a tile about its edge touching the center. For changes to the center
-// itself preserve neighbouring attachments, including a centered laptop.
-QRect reattach(QRect tile, QSize size, QRect oldCenter, QRect center) {
-    int x = tile.x(), y = tile.y();
-    if (tile.right() + 1 == oldCenter.x()) x = center.x() - size.width();
-    else if (tile.x() == oldCenter.right() + 1) x = center.right() + 1;
-    else if (tile.x() == (oldCenter.width() - tile.width()) / 2) x = (center.width() - size.width()) / 2;
-    if (tile.bottom() + 1 == oldCenter.y()) y = center.y() - size.height();
-    else if (tile.y() == oldCenter.bottom() + 1) y = center.bottom() + 1;
-    else if (tile.y() == (oldCenter.height() - tile.height()) / 2) y = (center.height() - size.height()) / 2;
-    return QRect(QPoint(x, y), size);
-}
-void setOrigin(QVariantMap& tile, QPoint p) {
-    tile["x"] = qBound(-8192, p.x(), 8192);
-    tile["y"] = qBound(-8192, p.y(), 8192);
-}
-}
-
 void Panel::setRates(int target, int fps, int mbps) {
     if ((fps && (fps < 24 || fps > 240)) || (mbps && (mbps < 5 || mbps > 200))) return;
     QVariantMap fields;
@@ -711,7 +630,7 @@ void Panel::setFormat(int target, const QString& key, bool value) {
 }
 
 void Panel::editStreams(int target, const QVariantMap& fields) {
-    if (busy() || !remoteAvailable() || !remoteLoaded() || target < -1 || target >= Mac) return;
+    if (busy() || !remoteAvailable() || !remoteLoaded() || target < -1 || target >= macIndex()) return;
     auto rows = d->current["monitors"].toList();
     bool changed = false;
     for (int i = 0; i < rows.size(); ++i) {
@@ -730,7 +649,8 @@ void Panel::editStreams(int target, const QVariantMap& fields) {
 
 void Panel::edit(int i, const QString& key, const QVariant& value) {
     if (remote() && busy()) return;
-    if (i < 0 || i > Mac) return;
+    const int Mac = macIndex(), Center = centerIndex();
+    if (i < 0 || i > Mac || Center < 0) return;
     if (key == "x" || key == "y") {
         const auto tile = i == Mac ? draft()["macbook"].toMap() : d->current["monitors"].toList()[i].toMap();
         moveMonitor(i, key == "x" ? value.toInt() : tile["x"].toInt(),
@@ -741,14 +661,13 @@ void Panel::edit(int i, const QString& key, const QVariant& value) {
     auto list = d->current["monitors"].toList();
     auto m = list[i].toMap();
     const QRect was = bounds(m);
-    const QRect center = bounds(list[Center].toMap());
     if ((key == "enabled" && i != Center) || key == "yuv444" || key == "hidpi")
         m[key] = value.toBool();
     else if (key == "screen") {
         m[key] = value.toString();
         m["serial"] = QString();
-        for (const auto& item : d->screens)
-            if (item.toMap()["name"] == m[key] && !m[key].toString().isEmpty()) m["serial"] = item.toMap()["serial"];
+        const int matched = findScreen(d->screens, m[key].toString(), {});
+        if (!m[key].toString().isEmpty() && matched >= 0) m["serial"] = uniqueSerial(d->screens, matched);
     } else if (key == "width" || key == "height") m[key] = qBound(640, value.toInt(), 3840) & ~1;
     else if (key == "rotation") {
         const int angle = value.toInt();
@@ -758,26 +677,21 @@ void Panel::edit(int i, const QString& key, const QVariant& value) {
     } else if (key == "fps") m[key] = qBound(24, value.toInt(), 240);
     else if (key == "bitrate") m[key] = qBound(5 * Mbps, value.toInt(), 200 * Mbps);
     else return;
-    if (bounds(m).size() != was.size()) {
-        if (i == Center) {
-            for (int j : {0, 2, Mac}) {
-                auto tile = j == Mac ? draft()["macbook"].toMap() : list[j].toMap();
-                const auto before = bounds(tile);
-                setOrigin(tile, reattach(before, before.size(), center, bounds(m)).topLeft());
-                if (j == Mac) d->current["macbook"] = tile;
-                else list[j] = tile;
-            }
-        } else setOrigin(m, reattach(was, bounds(m).size(), center, center).topLeft());
-    }
-    list[i] = m;
+    if (bounds(m).size() != was.size() || key == "enabled") {
+        auto laptop = draft()["macbook"].toMap();
+        if (key == "enabled") list[i] = m;
+        else resizeAttached(list, laptop, i, m);
+        if (!fits(list, laptop)) reflow(list, laptop);
+        d->current["macbook"] = laptop;
+    } else list[i] = m;
     d->current["monitors"] = list;
     updateDraft();
 }
 
 QVariantMap Panel::snapMonitor(int i, int x, int y, int tolerance) const {
-    if (i < 0 || i > Mac) return {};
-    x = qBound(-8192, x, 8192);
-    y = qBound(-8192, y, 8192);
+    if (i < 0 || i > macIndex()) return {};
+    x = qBound(-Limit, x, Limit);
+    y = qBound(-Limit, y, Limit);
     tolerance = qBound(0, tolerance, 600);
     const auto config = draft();
     auto list = config["monitors"].toList();
@@ -788,6 +702,9 @@ QVariantMap Panel::snapMonitor(int i, int x, int y, int tolerance) const {
     for (int j = 0; j < list.size(); ++j) {
         if (i == j || !list[j].toMap()["enabled"].toBool()) continue;
         const auto r = bounds(list[j].toMap());
+        // A distant portrait display must not pull a neighbouring pair out of alignment.
+        if (x + size.width() < r.x() - tolerance || x > r.right() + 1 + tolerance ||
+            y + size.height() < r.y() - tolerance || y > r.bottom() + 1 + tolerance) continue;
         auto alignX = [&](int target, int line) {
             if (qAbs(target - x) < qAbs(dx)) { dx = target - x; result["guideX"] = line; }
         };
@@ -805,21 +722,23 @@ QVariantMap Panel::snapMonitor(int i, int x, int y, int tolerance) const {
         alignX(r.x() + (r.width() - size.width()) / 2, r.x() + r.width() / 2);
         alignY(r.y() + (r.height() - size.height()) / 2, r.y() + r.height() / 2);
     }
-    result["x"] = qBound(-8192, x + (result.contains("guideX") ? dx : 0), 8192);
-    result["y"] = qBound(-8192, y + (result.contains("guideY") ? dy : 0), 8192);
+    result["x"] = qBound(-Limit, x + (result.contains("guideX") ? dx : 0), Limit);
+    result["y"] = qBound(-Limit, y + (result.contains("guideY") ? dy : 0), Limit);
     return result;
 }
 
 void Panel::moveMonitor(int i, int x, int y, int tolerance) {
     if (remote() && busy()) return;
-    if (i < 0 || i > Mac) return;
+    const int Mac = macIndex(), Center = centerIndex();
+    if (i < 0 || i > Mac || Center < 0) return;
     const auto point = snapMonitor(i, x, y, tolerance);
     const QPoint target(point["x"].toInt(), point["y"].toInt());
     auto list = d->current["monitors"].toList();
     auto mac = draft()["macbook"].toMap();
     if (i == Center) {
         // Keep the on-wire origin at (0,0) by translating everything else.
-        for (int j : {0, 2}) {
+        for (int j = 0; j < Mac; ++j) {
+            if (j == Center) continue;
             auto tile = list[j].toMap();
             setOrigin(tile, bounds(tile).topLeft() - target);
             list[j] = tile;
@@ -861,7 +780,7 @@ int Panel::presetIndex() const {
         bool match = true;
         for (int i = 0; i < list.size(); ++i) {
             const auto m = list[i].toMap();
-            if (m["fps"].toInt() != spec.fps[i]) match = false;
+            if (m["fps"].toInt() != spec.rate(m)) match = false;
         }
         if (match) return p;
     }
@@ -875,7 +794,7 @@ void Panel::preset(int index) {
     auto list = d->current["monitors"].toList();
     for (int i = 0; i < list.size(); ++i) {
         auto m = list[i].toMap();
-        m["fps"] = spec.fps[i];
+        m["fps"] = spec.rate(m);
         list[i] = m;
     }
     d->current["monitors"] = list;
@@ -885,12 +804,15 @@ void Panel::resetLayout() {
     if (remote() && busy()) return;
     d->current["macbook"] = defaults()["macbook"];
     auto list = d->current["monitors"].toList();
-    const auto original = defaults()["monitors"].toList();
     for (int i = 0; i < list.size(); ++i) {
         auto m = list[i].toMap();
-        for (auto key : {"x", "y", "width", "height", "rotation"}) m[key] = original[i].toMap()[key];
+        const auto original = defaultRow(m["role"].toString(), int(list.size()), d->screens.value(i).toMap());
+        for (auto key : {"width", "height", "rotation"}) m[key] = original[key];
         list[i] = m;
     }
+    auto laptop = d->current["macbook"].toMap();
+    reflow(list, laptop);
+    d->current["macbook"] = laptop;
     d->current["monitors"] = list;
     updateDraft();
 }

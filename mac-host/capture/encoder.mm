@@ -311,7 +311,8 @@ void Encoder::output(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef
 Stats Encoder::stats() const {
     Stats s{};
     s.encoded = encoded_;
-    s.dropped = dropped_;
+    s.encoder_drops = dropped_;
+    s.dropped = s.encoder_drops;
     s.bytes = total_bytes_;
     s.keyframes = keyframes_;
     s.encode_us = encode_us_;

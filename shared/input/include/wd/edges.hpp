@@ -2,16 +2,18 @@
 #pragma once
 #include <QRect>
 #include <memory>
+#include <vector>
 
 namespace wd::input {
 
 #ifdef Q_OS_MACOS
 // Use on the Qt main thread while the local user controls the Mac.
-// All four bounds are live CGDisplayBounds in points. Empty side disables that route.
+// Pass all streamed CGDisplayBounds in points, excluding the built-in panel.
 class EdgeBridge final {
 public:
     EdgeBridge();
     ~EdgeBridge();
+    void configure(QRect mac, const std::vector<QRect> &areas, QRect center = {});
     void configure(QRect mac, QRect left, QRect right, QRect center);
     void stop();
 private:

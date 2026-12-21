@@ -198,7 +198,8 @@ struct Pipeline : std::enable_shared_from_this<Pipeline> {
     Stats stats() const {
         Stats s = encoder.stats();
         s.captured = captured;
-        s.dropped += skipped;
+        s.superseded = skipped;
+        s.dropped += s.superseded;
         s.capture_us = capture_us;
         s.capture_samples = capture_samples;
         s.audio_frames = audio_frames;

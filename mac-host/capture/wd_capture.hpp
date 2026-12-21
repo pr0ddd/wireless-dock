@@ -36,6 +36,7 @@ struct Callbacks {
 struct Stats {
     uint64_t captured = 0, encoded = 0, dropped = 0, bytes = 0, keyframes = 0;
     uint64_t capture_us = 0, capture_samples = 0, encode_us = 0, audio_frames = 0;
+    uint64_t superseded = 0, encoder_drops = 0;
     bool hardware = false;
 };
 

@@ -13,6 +13,8 @@
 macOS desktops over your local network. Keep the laptop display for your own
 workspace, drag a window onto a larger screen, and adjust each monitor from the
 Mac menu bar. After pairing, the Windows client runs in the tray.
+The editor follows the displays Windows detects. Each enabled output gets
+an independent stream.
 
 ![Display settings on the Mac with a pending change](windows-client/ui/screenshots/remoteEditor.png)
 
@@ -33,7 +35,7 @@ displays are disconnected. **Connect** starts streaming.
   **Custom…** for any integer from 24 to 240 FPS or 5 to 200 Mbps.
 - **Per display** shows the settings side by side. **Mixed** in the shared
   controls means the individual values differ. Switching views preserves edits.
-  In this view the preset lists follow left, center, right order. A bitrate
+  Three-display layouts also have presets in left, center, right order. A bitrate
   preset only sets bitrates. The experimental 144 / 240 / 144 FPS preset also
   selects HEVC.
 - **Chroma** controls color resolution. Select 4:4:4 for fine colored text with
@@ -60,9 +62,11 @@ Select a display on the map to adjust its resolution and clockwise rotation.
 Drag its edges together with a neighbor, or use arrow keys and Shift for
 ten-point steps. **Advanced** exposes exact coordinates and physical display
 binding. **Reset layout** resets geometry and rotation. **Auto map** clears
-manual bindings while keeping geometry. For a three-monitor Windows desktop,
-automatic mapping follows Windows desktop order from left to right. A duplicate
-assignment blocks **Apply**.
+manual bindings while keeping geometry. Automatic mapping follows Windows
+desktop coordinates, sorted left to right and then top to bottom. A duplicate
+assignment blocks **Apply**. The Windows agent remembers each layout and uses
+unique monitor serial numbers when available. Check the mapping after changing
+cables on identical monitors that report the same serial.
 
 The tested layout has two 1920 × 1080 displays, a portrait 1080 × 1920 display
 on the right and a MacBook centered below. For a physical panel turned
@@ -140,6 +144,30 @@ and package the tray agent.
 
 ## Performance
 
+### Reading Statistics
+
+Follow a frame through **capture → encode → sent → receive → render**.
+**Sent** counts frames accepted by the Mac's transport. Each computer samples
+its own clock, so compare several intervals. A static desktop may send few frames.
+
+**Drops** shows separate Mac and PC totals for the current stream.
+The number in parentheses is the change since the preceding report. Only
+stages with a nonzero total appear.
+
+| Counter | Where a frame was skipped |
+| --- | --- |
+| Mac · pre-encode / VideoToolbox | A newer capture replaced a pending frame, or the encoder dropped it |
+| Mac · handoff / send queue | Encoded frames accumulated before delivery to the network thread or in the outgoing queue |
+| Mac or PC · keyframe wait | A dependent frame arrived before the next usable keyframe |
+| PC · decode queue / recovery | The queue discarded frames, or the decoder had to recover |
+| PC · replaced | A newer decoded frame replaced one waiting for presentation |
+
+A growing send queue can indicate congestion. It does not measure packet loss.
+Check the negotiated Ethernet speed on both ends and compare link events with
+session timeouts before changing the bitrate.
+
+### Measurements
+
 A 90-second moving desktop test on an M4 Pro and RTX 4090 used two landscape
 Full HD panels and a portrait panel. The center used HEVC 4:4:4 and the sides
 used 4:2:0. Each row represents a different interval of the run.
@@ -157,6 +185,10 @@ used 4:2:0. Each row represents a different interval of the run.
 Use matching Wireless Dock builds on a trusted LAN. Keep WD01 ports private.
 The forks have independent identities and settings from regular Sunshine and
 Moonlight. BetterDisplay is optional.
+
+The WD01 protocol uses a one-byte track index. The editor and protocol tests
+cover up to 256 tracks. The physical test setup had three external displays.
+Available encoders, display resources and bandwidth determine practical capacity.
 
 Target frame rates are requests. See [benchmarks](benchmarks/README.md) and
 [text tests](benchmarks/text/README.md) for what has been measured. The tested

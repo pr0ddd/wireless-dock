@@ -88,12 +88,14 @@ int main(int argc,char** argv){
     pc.setStats("FPS render 120");
     CHECK(until([&]{return mac.stats()=="FPS render 120";}));
     // Simultaneous edits must not clobber either side.
-    mac.selectBitrate(0);
+    // On the single offscreen output, preset 0 is already 60 Mbps.
+    mac.selectBitrate(1);
+    CHECK(mac.dirty());
     pc.selectBitrate(3);
     CHECK(pc.apply());
     CHECK(mac.apply());
     CHECK(until([&]{return !mac.busy();}));
-    CHECK(mac.dirty() && pc.bitrateIndex()==3 && mac.bitrateIndex()==0);
+    CHECK(mac.dirty() && pc.bitrateIndex()==3 && mac.bitrateIndex()==1);
     mac.discard();
     CHECK(until([&]{return mac.bitrateIndex()==3;}));
     mac.selectBitrate(2);

@@ -8,11 +8,11 @@ for daily controls and [test results](../../benchmarks/README.md) for measured r
 ## Editing
 
 **All displays** changes a single property on each enabled external display.
-**Per display** shows the same properties in fixed Left, Center and Right
-columns. The selected tile in Arrangement never changes the scope of a stream
+**Per display** shows one row per Windows output. The selected tile in
+Arrangement never changes the scope of a stream
 setting. Choosing a common FPS or bitrate does not alter the other property.
 Presets are explicit actions. The menu in the shared view sets a pair of values,
-and the individual view offers the original asymmetric triples.
+and the individual view offers asymmetric presets on three-display layouts.
 
 **Chroma** and **Scaling** are separate. The Mac host publishes each running
 stream's format by role on startup and clears it on teardown. This drives
@@ -20,7 +20,7 @@ the **Live** labels independently of pending changes. The statistics tab shows
 the Windows decoder and measured performance.
 
 The map edits geometry. Hardware binding is under **Advanced**. Windows screens
-are sorted horizontally. With three screens, an auto-mapped role stays on its
+are sorted by horizontal position, then vertical position. An auto-mapped role stays on its
 own output if another role is reassigned manually. Duplicate mappings fail
 validation. Select **Auto map** to clear manual bindings, or finish assigning
 each role before applying. **Reset layout** restores geometry while retaining
@@ -65,10 +65,12 @@ The tests use temporary preferences and the offscreen Qt platform. Set
 platform plugin lacks support for three virtual test screens. The tests cover
 group edits, individual values, presets, cancellation, layout, rotation,
 binding conflicts, simulated brightness and live format updates, local
-profile migration and the remote acknowledgment path. These screenshots use
+profile migration, inventory changes from one to four displays, data round
+trips for up to 256 outputs and the remote acknowledgment path. These screenshots use
 test devices and synthetic format events. They do not measure throughput.
 
 [All displays](screenshots/remoteEditor.png) · [Per display](screenshots/remoteIndividual.png) ·
+[Four displays](screenshots/remoteFour.png) ·
 [Light mode](screenshots/threeLight.png)
 
 The initial design study used Moonlight Qt at 55b2e2e8, including app/main.cpp,

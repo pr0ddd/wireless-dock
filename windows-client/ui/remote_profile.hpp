@@ -3,7 +3,9 @@
 
 // The remote editor accepts the same narrow media profile it sends. Do not
 // serialize Panel::settings() directly. The latter includes local policy.
+#include "../../shared/display_roles.hpp"
 #include <QVariantMap>
+#include <QSet>
 #include <cmath>
 
 namespace wd::ui::media {
@@ -55,34 +57,39 @@ inline bool validConfig(const QVariantMap& m) {
     const auto mac = m["macbook"].toMap();
     if (!exact(mac, macKeys) || !boolean(mac["enabled"]) ||
         !bounded(mac["width"], 1, 16384) || !bounded(mac["height"], 1, 16384) ||
-        !bounded(mac["x"], -8192, 8192) || !bounded(mac["y"], -8192, 8192)) return false;
+        !bounded(mac["x"], -65535, 65535) || !bounded(mac["y"], -65535, 65535)) return false;
 
     const auto rows = m["monitors"].toList();
-    const QStringList roles = {"left", "center", "right"};
-    if (rows.size() != roles.size()) return false;
-    for (int i = 0; i < rows.size(); ++i) {
-        const auto row = rows[i].toMap();
-        if (!exact(row, monitorKeys) || !text(row["role"], 6) || row["role"] != roles[i] ||
+    QSet<QString> roles;
+    if (rows.isEmpty() || rows.size() > maxDisplayTracks) return false;
+    for (const auto& entry : rows) {
+        const auto row = entry.toMap();
+        const auto role = row["role"].toString();
+        if (!exact(row, monitorKeys) || !text(row["role"], 10) || !validDisplayRole(role) || roles.contains(role) ||
             !text(row["screen"], 512) || !text(row["serial"], 512) ||
             !boolean(row["enabled"]) || !boolean(row["hidpi"]) || !boolean(row["yuv444"]) ||
-            !bounded(row["x"], -8192, 8192) || !bounded(row["y"], -8192, 8192) ||
+            !bounded(row["x"], -65535, 65535) || !bounded(row["y"], -65535, 65535) ||
             !bounded(row["width"], 640, 3840) || row["width"].toInt() % 2 ||
             !bounded(row["height"], 640, 3840) || row["height"].toInt() % 2 ||
             !bounded(row["fps"], 24, 240) || !bounded(row["bitrate"], 5000000, 200000000) ||
             !bounded(row["rotation"], 0, 270) || row["rotation"].toInt() % 90) return false;
         if (row["screen"].toString().isEmpty() && !row["serial"].toString().isEmpty()) return false;
-        if (i == 1 && (!row["enabled"].toBool() || row["x"].toInt() || row["y"].toInt())) return false;
+        if (role == "center" && (!row["enabled"].toBool() || row["x"].toInt() || row["y"].toInt())) return false;
+        roles.insert(role);
     }
-    return true;
+    return roles.contains("center");
 }
 inline bool validSnapshot(const QVariantMap& packet) {
     if (!exact(packet, {"profile","config","screens","outputs","brightness"}) ||
         !text(packet["profile"], 40) || packet["profile"].toString().trimmed().isEmpty() ||
         packet["config"].typeId() != QMetaType::QVariantMap || !validConfig(packet["config"].toMap()) ||
-        packet["screens"].typeId() != QMetaType::QVariantList || packet["screens"].toList().size() > 32 ||
+        packet["screens"].typeId() != QMetaType::QVariantList || packet["screens"].toList().size() > maxDisplayTracks ||
         packet["outputs"].typeId() != QMetaType::QVariantList || packet["outputs"].toList().size() > 128 ||
         packet["brightness"].typeId() != QMetaType::QVariantMap) return false;
-    for (const auto& entry : packet["screens"].toList()) {
+    const auto screens = packet["screens"].toList();
+    const auto rows = packet["config"].toMap()["monitors"].toList();
+    if (rows.size() != qMax(qsizetype(1), screens.size())) return false;
+    for (const auto& entry : screens) {
         const auto s = entry.toMap();
         if (!exact(s, {"name","label","serial","primary","width","height","orientation","refresh","dpr"}) ||
             !text(s["name"], 512) || !text(s["serial"], 512) || !text(s["label"], 1024) ||
@@ -94,9 +101,11 @@ inline bool validSnapshot(const QVariantMap& packet) {
         const auto a = entry.toMap();
         if (!exact(a, {"id","label"}) || !text(a["id"], 4096) || !text(a["label"], 1024)) return false;
     }
+    QSet<QString> roles;
+    for (const auto& entry : rows) roles.insert(entry.toMap()["role"].toString());
     const auto levels = packet["brightness"].toMap();
     for (auto it = levels.cbegin(); it != levels.cend(); ++it) {
-        if (it.key() != "left" && it.key() != "center" && it.key() != "right") return false;
+        if (!roles.contains(it.key())) return false;
         if (!bounded(it.value(), 0, 100)) return false;
     }
     return true;

@@ -86,6 +86,27 @@ void returns() {
     CHECK(!route({1740, 422}, {1716, 422})); // corner reserved
 }
 
+void dynamicScreens() {
+    CHECK(!EdgeRoutes(mac, std::vector<QRect>{center}, center).enabled());
+    EdgeRoutes pair(mac, std::vector<QRect>{right, center}, center);
+    CHECK(!pair.sample({1500, 420}, 0));
+    const auto toRight = pair.sample({1511, 420}, 8);
+    CHECK(toRight && toRight->destination == right);
+
+    const QRect low(1716, 424, 1080, 1000), far(2796, 424, 1080, 1000);
+    EdgeRoutes stacked(mac, {far, left, low, center, right}, center);
+    CHECK(!stacked.sample({1500, 900}, 0));
+    auto toLow = stacked.sample({1511, 900}, 8);
+    CHECK(toLow && toLow->destination == low);
+    // A newly attached native neighbour takes priority over all shortcuts.
+    const QRect adjacent(1512, 0, 204, 982);
+    EdgeRoutes native(mac, {far, right, center, adjacent, low, left}, center);
+    CHECK(!native.sample({1500, 110}, 0));
+    CHECK(!native.sample({1511, 110}, 8));
+    CHECK(!native.sample({1750, 110}, 16));
+    CHECK(!native.sample({1716, 110}, 24));
+}
+
 void lifecycle() {
     EdgeRoutes routes(mac, left, right, center);
     CHECK(!routes.sample({1511, 906}, 0)); // enabling at the edge
@@ -126,6 +147,7 @@ int main(int argc, char **argv) {
         outward();
         naturalPaths();
         returns();
+        dynamicScreens();
         lifecycle();
         std::cout << "Local edge paths verified without moving the system cursor\n";
         return 0;

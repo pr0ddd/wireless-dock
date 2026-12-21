@@ -67,6 +67,34 @@ void profiles() {
                     {"c", 800, -600, 800, 600, 60}});
 }
 
+void numberedDisplays() {
+    std::set<std::uint32_t> products, serials;
+    std::vector<DisplaySpec> layout;
+    for (unsigned n = 1; n <= 256; ++n) {
+        const std::string role = n == 1 ? "left" : n == 2 ? "center" : n == 3 ? "right" :
+                                 "display" + std::to_string(n);
+        require(product(role) == 0x5700u + n && products.insert(product(role)).second,
+                "Distinct, role-stable model numbers through display256");
+        require(serials.insert(serial(role)).second, "Stable serial collision");
+        const int index = int(n) - 1;
+        layout.push_back({role, (index % 16 - 1) * 1024, (index / 16) * 768, 1024, 768, 60});
+    }
+    validateLayout(layout);
+    std::reverse(layout.begin(), layout.end());
+    validateLayout(layout);
+    require(product(layout.front().role) == 0x5800, "Last role survives track reordering");
+    require(!products.count(product("display04")) && !products.count(product("display9extra")),
+            "Legacy role cannot alias a numbered model");
+
+    std::vector<DisplaySpec> wide{{"center", 0, 0, 16383, 360, 60}};
+    for (int i = 1; i <= 4; ++i) {
+        wide.push_back({"display" + std::to_string(3 + i), i * 16384 - 1, 0, 16384, 360, 60});
+    }
+    validateLayout(wide); // rightmost origin +65535
+    for (auto& s : wide) s.x -= 65535;
+    validateLayout(wide); // leftmost origin -65535
+}
+
 void placement() {
     Snapshot physical{{"A", {11, CGRectMake(0, 0, 1600, 900), true, false}},
                       {"B", {12, CGRectMake(1600, 100, 800, 600), false, false}}};
@@ -112,6 +140,19 @@ void placement() {
     expectError([&] { arrange(laptop, moved); });
     cs.laptopY=990;
     expectError([&] { arrange(laptop, moved); });
+    // A laptop may sit several screens away from the external origin.
+    auto distant = devices;
+    auto& anchor = distant[1].spec;
+    anchor.laptopWidth = 1512;
+    anchor.laptopHeight = 982;
+    anchor.laptopX = 0;
+    anchor.laptopY = 1080 + 16384;
+    auto tower = laptop;
+    tower.emplace("display4", Screen{80, CGRectMake(0, 0, 1920, 16384), false, false});
+    distant.push_back({{"display4", 0, 1080, 1920, 16384, 60}, 80});
+    auto placed = arrange(tower, distant);
+    require(placed.at("display4").bounds.origin.y == -16384 &&
+            placed.at("center").bounds.origin.y == -17464, "Distant built-in anchor");
     auto docked = arrange(screens, devices);
     require(docked.at("center").main && !docked.at("A").main, "Main display");
     require(docked.at("A").bounds.origin.x == 3000 && docked.at("A").bounds.origin.y == -416 &&
@@ -160,7 +201,11 @@ void existingVirtualScreens() {
     expectError([&] { selectVirtual(screens, {"a", "disconnected"}); });
     screens.at("a").mirrored = true;
     expectError([&] { selectVirtual(screens, {"a"}); });
-    screens.at("b").bounds.origin.x = screens.at("z").bounds.origin.x;
+    screens.at("b").bounds.origin = CGPointMake(screens.at("z").bounds.origin.x, -1920);
+    const auto stacked = selectVirtual(screens, {"b", "z"});
+    require(stacked.size() == 2 && stacked[0].display == 22 && stacked[1].display == 23,
+            "Same-column BetterDisplay screens use vertical order");
+    screens.at("b").bounds.origin = screens.at("z").bounds.origin;
     expectError([&] { selectVirtual(screens, {"b", "z"}); });
 }
 
@@ -179,6 +224,7 @@ void lifecycle() {
 int main() {
     try {
         profiles();
+        numberedDisplays();
         placement();
         existingVirtualScreens();
         lifecycle();

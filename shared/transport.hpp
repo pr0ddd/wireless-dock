@@ -2,6 +2,7 @@
 #pragma once
 #include <wd/pairing.hpp>
 #include <DockWire.h>
+#include "display_roles.hpp"
 #include <QSslSocket>
 #include <QTcpServer>
 #include <QPointer>
@@ -18,6 +19,15 @@
 
 namespace wd {
 constexpr quint16 Port=49829;
+static_assert(WD_TRACKS == maxDisplayTracks);
+constexpr int CoordinateLimit=65535;
+constexpr bool validOrigin(int x,int y) {
+    return x>=-CoordinateLimit && x<=CoordinateLimit && y>=-CoordinateLimit && y<=CoordinateLimit;
+}
+// Capture starts sequentially. Preserve the existing deadline for 1–3 screens.
+constexpr int startupTimeoutMs(int tracks){
+    return 30000 + (tracks>3 ? tracks-3 : 0)*1000;
+}
 using Frame=WD_FRAME;
 qint64 nowUs();
 QByteArray json(const QJsonObject& o);

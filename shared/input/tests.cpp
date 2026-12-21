@@ -73,6 +73,40 @@ void rotatedGeometry() {
     }
 }
 
+void extendedDesktop() {
+    // At 512 points each, 256 tracks span both signed 16-bit boundaries.
+    std::vector<QRect> layout;
+    for (int i = 0; i < 256; ++i) layout.emplace_back(i * 512 - 65535, 65535, 512, 288);
+    const QPoint first(-65535, 65535), last(65535, 65535);
+    CHECK(advanceCursor(first, {32767, 0}, layout) == QPoint(-32768, 65535));
+    CHECK(advanceCursor(last, {-32767, 0}, layout) == QPoint(32768, 65535));
+    State state;
+    state.configure(layout, first);
+    auto post = [](const Event &, const State &) {};
+    auto send = [&](Event event) {
+        auto decoded = Event::unpack(event.pack());
+        CHECK(decoded.has_value());
+        CHECK(state.apply(*decoded, post));
+    };
+    send({Kind::Button, {}, 0, true});
+    send({Kind::Absolute, last});
+    CHECK(state.cursor == last && state.dragButton() == 0);
+    send({Kind::Relative, {-1024, 0}});
+    CHECK(state.cursor == QPoint(64511, 65535) && state.dragButton() == 0);
+    send({Kind::Absolute, first});
+    send({Kind::Button, {}, 0});
+    CHECK(state.cursor == first && state.dragButton() < 0);
+    // A lower row can connect two upper monitors. Do not jump the gap directly.
+    state.configure({{0,0,100,100}, {100,0,100,100}, {200,0,100,100},
+                     {0,-100,100,100}, {200,-100,100,100}}, {99,-20});
+    send({Kind::Relative, {150, 0}});
+    CHECK(state.cursor == QPoint(99, -20));
+    send({Kind::Relative, {0, 20}});
+    send({Kind::Relative, {150, 0}});
+    send({Kind::Relative, {0, -20}});
+    CHECK(state.cursor == QPoint(249, -20));
+}
+
 void protocol() {
     const auto packet = Event{Kind::Absolute, {-1, -416}}.pack();
     CHECK(packet.toHex() == "01010000fffffffffffffe60");
@@ -277,6 +311,7 @@ int main(int argc, char **argv) {
 #endif
         geometry();
         rotatedGeometry();
+        extendedDesktop();
         protocol();
         stateMachine();
 #ifndef Q_OS_WIN

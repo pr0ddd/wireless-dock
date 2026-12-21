@@ -16,11 +16,12 @@ std::vector<Screen> selectVirtual(const Snapshot& now, const std::set<std::strin
     if (screens.empty() || screens.size() != allowed.size())
         throw std::runtime_error("BetterDisplay virtual screens do not match the active CoreGraphics configuration");
     std::sort(screens.begin(), screens.end(), [](const auto& a, const auto& b) {
-        return a.bounds.origin.x < b.bounds.origin.x;
+        if (a.bounds.origin.x != b.bounds.origin.x) return a.bounds.origin.x < b.bounds.origin.x;
+        return a.bounds.origin.y < b.bounds.origin.y;
     });
     for (std::size_t i = 1; i < screens.size(); ++i) {
-        if (screens[i - 1].bounds.origin.x == screens[i].bounds.origin.x)
-            throw std::runtime_error("Virtual screen roles require distinct horizontal positions");
+        if (CGPointEqualToPoint(screens[i - 1].bounds.origin, screens[i].bounds.origin))
+            throw std::runtime_error("Virtual screen roles require distinct positions");
     }
     return screens;
 }
@@ -98,7 +99,7 @@ Snapshot arrange(const Snapshot& now, const std::vector<ActiveDisplay>& devices)
         int offsetX = (static_cast<int>(size.width)-spec.width)/2;
         int offsetY = -spec.height;
         if(spec.laptopWidth==size.width && spec.laptopHeight==size.height){
-            if(spec.laptopX < -16384 || spec.laptopX > 16384 || spec.laptopY < -16384 || spec.laptopY > 16384)
+            if(spec.laptopX < -65535 || spec.laptopX > 65535 || spec.laptopY < -65535 || spec.laptopY > 65535)
                 throw std::runtime_error("Invalid built-in screen position");
             offsetX=-spec.laptopX;
             offsetY=-spec.laptopY;

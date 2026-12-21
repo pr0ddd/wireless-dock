@@ -38,28 +38,30 @@ QJsonObject requestedProfile(const QVariantMap& settings){
 QString validateProfile(const QJsonObject& cfg){
     auto tracks=cfg["tracks"].toArray();
     int codec=cfg["codec"].toInt(-1);
-    if(codec<0 || codec>3 || tracks.isEmpty() || tracks.size()>3) return "Unsupported codec or track count";
-    QSet<QString> roles={"left","center","right"};
+    if(codec<0 || codec>3 || tracks.isEmpty() || tracks.size()>maxDisplayTracks) return "Unsupported codec or track count";
+    QSet<QString> roles;
     QList<QRect> taken;
-    int total=0;
     for(auto v:tracks){
         auto t=v.toObject();
         auto role=t["role"].toString();
-        int x=t["x"].toInt(9999),y=t["y"].toInt(9999),w=t["width"].toInt(),h=t["height"].toInt();
+        int x=t["x"].toInt(CoordinateLimit+1),y=t["y"].toInt(CoordinateLimit+1),w=t["width"].toInt(),h=t["height"].toInt();
         int fps=t["fps"].toInt(),bps=t["bitrate"].toInt();
-        if(!roles.remove(role) || (role=="center" && (x||y)) ||
-            x < -8192 || x>8192 || y < -8192 || y>8192 ||
+        if(!validDisplayRole(role) || roles.contains(role) || (role=="center" && (x||y)) ||
+            !validOrigin(x,y) ||
             w<640 || w>3840 || h<640 || h>3840 || w%2 || h%2 || w*h>8300000 ||
             fps<24 || fps>240 || bps<5000000 || bps>200000000) return "Invalid track parameters";
+        if((t.contains("hostX") || t.contains("hostY")) &&
+           !validOrigin(t["hostX"].toInt(CoordinateLimit+1),t["hostY"].toInt(CoordinateLimit+1)))
+            return "Invalid host coordinates";
         for(auto key:{"yuv444","hidpi"})
             if(t.contains(key) && !t[key].isBool()) return "Invalid display quality option";
         if(t["yuv444"].toBool() && codec!=0 && codec!=2) return "4:4:4 requires HEVC or Auto";
         QRect rect(x,y,w,h);
         for(auto r:taken) if(r.intersects(rect)) return "Overlapping monitors";
-        total+=w*h;
+        roles.insert(role);
         taken.append(rect);
     }
-    if(roles.contains("center") || total>12500000) return "Missing center display or too many pixels";
+    if(!roles.contains("center")) return "Missing center display";
     return {};
 }
 
@@ -114,7 +116,13 @@ void Link::end(const QString& why,bool graceful){
     emit closed(why);
 }
 bool Link::send(int type,const QByteArray& payload,int track,quint64 pts,bool key){
+    // Reject invalid caller indices before narrowing. Track 255 is a valid
+    // display index; neither -1 nor 256 may wrap onto an existing display.
     if(!open()) return false;
+    if(track<0 || track>=WD_TRACKS || type<WD_HELLO || type>WD_PANEL || payload.size()>WD_MAX_VIDEO){
+        end("Invalid WD01 message");
+        return false;
+    }
     Frame h{quint8(type),quint8(track),quint8(key),quint32(payload.size()),seqOut++,pts};
     uint8_t bytes[WD_HEADER];
     if(!wd_pack(bytes,&h) || pending()>12*1024*1024 ||

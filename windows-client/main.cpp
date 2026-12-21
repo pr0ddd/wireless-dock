@@ -110,12 +110,15 @@ int main(int argc,char** argv){
             else {
                 if(!panel.saveAs(name)) throw std::runtime_error("Cannot create 4:4:4 comparison profile");
                 panel.change("codec",2);
-                panel.edit(1,"yuv444",true);
-                panel.edit(1,"hidpi",hidpi);
                 const auto monitors=panel.draft()["monitors"].toList();
                 for(int i=0;i<monitors.size();++i){
-                    const int current=monitors[i].toMap()["bitrate"].toInt();
-                    panel.edit(i,"bitrate",qMax(i==1 ? textCenterBps : textSideBps,current));
+                    const auto row=monitors[i].toMap();
+                    const bool center=row["role"].toString()=="center";
+                    if(center){
+                        panel.edit(i,"yuv444",true);
+                        panel.edit(i,"hidpi",hidpi);
+                    }
+                    panel.edit(i,"bitrate",qMax(center ? textCenterBps : textSideBps,row["bitrate"].toInt()));
                 }
             }
             if(!panel.apply()) throw std::runtime_error("Cannot apply 4:4:4 comparison profile");
@@ -137,19 +140,37 @@ int main(int argc,char** argv){
         offer.setModal(false);
         retry.setSingleShot(true);
         apply.setSingleShot(true);
-        bool autoOn=!agent && panel.settings()["autoConnect"].toBool();
+        auto last=panel.settings();
+        bool autoOn=!agent && last["autoConnect"].toBool();
         qint64 deadline=0;
+        bool remapping=false;
+        // Only a live session can request an inventory-driven reconnect.
+        // A settings-only or manually disconnected client stays disconnected.
+        QObject::connect(&client,&Client::selectedOutputRemoved,&panel,[&]{
+            remapping=true;
+        });
         auto connectNow=[&](bool manual){
             retry.stop();
             if(client.active()) return;
+            if(remapping && !manual && nowUs()<deadline && !panel.validation().isEmpty()){
+                // The old display disappeared before Windows exposed its
+                // replacement. Keep the configured grace period bounded.
+                retry.start(500);
+                return;
+            }
+            remapping=false;
             if(!panel.validation().isEmpty()){panel.setBusy(false);panel.show();return panel.setStatus(panel.validation());}
             if(!manual && !client.trusted()) return;
             offer.hide();
             panel.setBusy(true);
-            client.start(panel.settings(),manual);
+            // A second hotplug can beat the debounce timer. Compare future
+            // changes against what this connection actually requested.
+            last=panel.settings();
+            client.configure(last);
+            client.start(last,manual);
         };
         auto stop=[&]{
-            retry.stop();apply.stop();deadline=0;
+            retry.stop();apply.stop();deadline=0;remapping=false;
             client.stop();
             panel.setConnected(false);panel.setBusy(false);panel.setStatus("Offline");
         };
@@ -236,13 +257,20 @@ int main(int argc,char** argv){
         QObject::connect(&client,&Client::online,[&]{reportSurfaces=true;deadline=0;presence.seen(nowUs()/1000);panel.setBusy(false);panel.setConnected(true);});
         if(agent) QObject::connect(&client,&Client::online,&panel,scan);
 #ifdef Q_OS_WIN
-        QObject::connect(&client,&Client::online,&brightness,[&]{
+        bool brightnessInventoryChanged=false;
+        auto bindBrightness=[&]{
+            brightnessInventoryChanged=false;
             QStringList outputs;
             for(int i=0;i<client.screenCount();++i)
                 outputs<<MonitorBrightness::deviceName(client.outputScreen(i));
             brightness.setScreens(outputs);
+        };
+        QObject::connect(&client,&Client::online,&brightness,bindBrightness);
+        QObject::connect(&panel,&ui::Panel::devicesChanged,&brightness,[&]{
+            if(client.running()) brightnessInventoryChanged=true;
         });
-        QObject::connect(&client,&Client::screensReleased,&brightness,[&brightness,&panel]{
+        QObject::connect(&client,&Client::screensReleased,&brightness,[&brightness,&panel,&brightnessInventoryChanged]{
+            brightnessInventoryChanged=false;
             brightness.setScreens({});
             panel.clearBrightness();
         });
@@ -277,8 +305,12 @@ int main(int argc,char** argv){
             panel.setBusy(false);panel.setConnected(false);report(e);
             auto settings=panel.settings();
             if(!deadline && presence.nearby) deadline=nowUs()+1000000LL*settings["grace"].toInt();
-            if(again && nowUs()<deadline) retry.start(1250);
+            if(again && remapping){
+                panel.setBusy(true);
+                retry.start(650);
+            }else if(again && nowUs()<deadline) retry.start(1250);
             else {
+                remapping=false;
                 panel.show();
                 if(!agent && e.startsWith("Allow Screen Recording")){
                     QMessageBox::information(nullptr,"Wireless Dock","Pairing saved. Allow Screen Recording for Wireless Dock Host on the Mac. Restart the host if requested and click Connect again.");
@@ -288,13 +320,12 @@ int main(int argc,char** argv){
         QObject::connect(&client,&Client::shortcut,[&](input::Action a){
             using A=input::Action;
             if(a==A::ToggleControl) client.toggle();
-            if(a==A::ToggleConnection){if(client.active())stop();else connectNow(true);}
+            if(a==A::ToggleConnection){if(client.active() || retry.isActive())stop();else connectNow(true);}
             if(agent && (a==A::Settings || a==A::ToggleStats)){
                 client.sendPanel({{"op","show"},{"statistics",a==A::ToggleStats}});
             }else if(a==A::Settings) panel.show();
             else if(a==A::ToggleStats) panel.showStats();
         });
-        auto last=panel.settings();
         RateStudy study;
         QFile studyLog(root+"/rate-study.jsonl");
         QTimer studyLimit;
@@ -354,13 +385,29 @@ int main(int argc,char** argv){
         QObject::connect(&panel,&ui::Panel::applyRequested,[&]{apply.start(0);});
         QObject::connect(&apply,&QTimer::timeout,[&]{
             auto options=panel.settings();
+            // The profile can change during decoder/virtual display setup.
+            // Compare against the actual session once setup has settled.
+            if(client.active() && !client.running() && topology(options)!=topology(last)){
+                apply.start(500);
+                return;
+            }
+            const bool restart=client.running() && topology(options)!=topology(last);
+#ifdef Q_OS_WIN
+            // An unselected screen can hotplug without changing the streamed
+            // profile. The DDC bindings were still invalidated by Windows.
+            if(client.running() && !restart && brightnessInventoryChanged) bindBrightness();
+#endif
             if(client.running() && onlyBitratesChanged(last,options)){
                 client.setBitrates(options);
                 last=options;
                 return;
             }
-            bool restart=client.running() && topology(options)!=topology(last);
-            if(restart){client.stop(false);panel.setConnected(false);}
+            if(restart){
+                remapping=true;
+                deadline=nowUs()+1000000LL*qBound(0,options["grace"].toInt(),120);
+                client.stop(false);
+                panel.setConnected(false);
+            }
             client.configure(options);
             if(restart){
                 // Finish closing the previous channels before resuming the same

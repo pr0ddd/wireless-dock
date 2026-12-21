@@ -93,11 +93,18 @@ QPoint advanceCursor(QPoint start, QPoint delta, const std::vector<QRect> &scree
     // at a time, retaining motion along a blocked edge and never bridging gaps.
     delta.setX(std::clamp(delta.x(), -32767, 32767));
     delta.setY(std::clamp(delta.y(), -32767, 32767));
+    const QRect *current = nullptr;
     const auto inside = [&](QPoint p) {
-        return std::any_of(screens.begin(), screens.end(), [p](QRect rect) { return rect.contains(p); });
+        if (current && current->contains(p)) return true;
+        for (const auto &screen : screens) {
+            if (!screen.contains(p)) continue;
+            current = &screen;
+            return true;
+        }
+        return false;
     };
-    for (const auto &screen : screens)
-        if (screen.contains(start) && screen.contains(start + delta)) return start + delta;
+    if (!inside(start)) return start;
+    if (current->contains(start + delta)) return start + delta;
     const int steps = std::max(std::abs(delta.x()), std::abs(delta.y()));
     const int sx = (delta.x() > 0) - (delta.x() < 0);
     const int sy = (delta.y() > 0) - (delta.y() < 0);
@@ -105,14 +112,17 @@ QPoint advanceCursor(QPoint start, QPoint delta, const std::vector<QRect> &scree
     for (int i = 0; i < steps; ++i) {
         ex += std::abs(delta.x());
         ey += std::abs(delta.y());
-        if (ex >= steps) {
+        const auto before = start;
+        const bool stepX = ex >= steps, stepY = ey >= steps;
+        if (stepX) {
             ex -= steps;
             if (inside(start + QPoint(sx, 0))) start.rx() += sx;
         }
-        if (ey >= steps) {
+        if (stepY) {
             ey -= steps;
             if (inside(start + QPoint(0, sy))) start.ry() += sy;
         }
+        if (before == start && (!sx || stepX) && (!sy || stepY)) break;
     }
     return start;
 }
@@ -251,7 +261,7 @@ bool State::apply(Event event, const Sink &post) {
         cursor += event.value;
         break;
     case Kind::Relative: {
-        const QPoint next = project(cursor + event.value, screens);
+        const QPoint next = advanceCursor(cursor, event.value, screens);
         event.value = next - cursor;
         cursor = next;
         break;

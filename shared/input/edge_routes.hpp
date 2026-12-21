@@ -2,6 +2,7 @@
 #pragma once
 #include <QRect>
 #include <optional>
+#include <vector>
 
 namespace wd::input::detail {
 
@@ -16,10 +17,12 @@ struct EdgeJump {
 class EdgeRoutes final {
 public:
     EdgeRoutes(QRect mac = {}, QRect left = {}, QRect right = {}, QRect center = {});
+    EdgeRoutes(QRect mac, const std::vector<QRect> &screens, QRect center);
     bool enabled() const;
     std::optional<EdgeJump> sample(QPoint position, qint64 nowMs);
 private:
-    QRect mac, left, right, center;
+    QRect mac, center;
+    std::vector<QRect> occupied, sides;
     std::optional<QPoint> previous;
     qint64 previousMs = 0;
     qint64 rearmMs = 0;

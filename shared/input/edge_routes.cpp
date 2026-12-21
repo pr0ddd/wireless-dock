@@ -2,6 +2,7 @@
 #include "edge_routes.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace wd::input::detail {
 namespace {
@@ -19,14 +20,22 @@ int heightAt(int y, QRect from, QRect to) {
 }
 } // namespace
 
-EdgeRoutes::EdgeRoutes(QRect laptop, QRect l, QRect r, QRect c) : mac(laptop), center(c) {
+EdgeRoutes::EdgeRoutes(QRect laptop, QRect l, QRect r, QRect c)
+    : EdgeRoutes(laptop, std::vector<QRect>{l.right() < laptop.left() ? l : QRect{},
+                                             r.left() > laptop.right() ? r : QRect{}}, c) {}
+
+EdgeRoutes::EdgeRoutes(QRect laptop, const std::vector<QRect> &screens, QRect c)
+    : mac(laptop), center(c), occupied(screens) {
     if (!usable(mac) || mac.intersects(center)) return;
-    if (usable(l) && l.right() < mac.left() && !l.intersects(center)) left = l;
-    if (usable(r) && r.left() > mac.right() && !r.intersects(center)) right = r;
+    for (const auto &screen : screens) {
+        if (usable(screen) && !screen.intersects(center) &&
+            (screen.right() < mac.left() || screen.left() > mac.right()))
+            sides.push_back(screen);
+    }
 }
 
 bool EdgeRoutes::enabled() const {
-    return !left.isEmpty() || !right.isEmpty();
+    return !sides.empty();
 }
 
 std::optional<EdgeJump> EdgeRoutes::sample(QPoint p, qint64 nowMs) {
@@ -40,7 +49,8 @@ std::optional<EdgeJump> EdgeRoutes::sample(QPoint p, qint64 nowMs) {
 
     const auto jump = [&](QRect from, QRect to, QPoint outside, QPoint target) -> std::optional<EdgeJump> {
         if (to.isEmpty() || !to.contains(target) || center.contains(outside) ||
-            mac.contains(outside) || left.contains(outside) || right.contains(outside)) return {};
+            mac.contains(outside) || std::any_of(occupied.begin(), occupied.end(),
+                [outside](QRect area) { return area.contains(outside); })) return {};
         rearmMs = nowMs + 80;
         previous.reset();
         return EdgeJump{from, to, outside, target};
@@ -54,27 +64,40 @@ std::optional<EdgeJump> EdgeRoutes::sample(QPoint p, qint64 nowMs) {
 
     if (horizontal && mac.contains(p) && mac.contains(*prior) && awayFromCorners(mac)) {
         const bool goLeft = dx < 0;
-        const auto side = goLeft ? left : right;
-        if (side.isEmpty() || p.x() != (goLeft ? mac.left() : mac.right())) return {};
+        if (p.x() != (goLeft ? mac.left() : mac.right())) return {};
+        // Track order and role names need not match physical placement.
+        // On stacked layouts use the screen nearest this exact exit point.
+        QRect side;
+        auto best = std::numeric_limits<qint64>::max();
+        for (const auto &screen : sides) {
+            if (goLeft != (screen.right() < mac.left())) continue;
+            const qint64 dx = p.x() - (goLeft ? screen.right() : screen.left());
+            const qint64 dy = p.y() - std::clamp(p.y(), screen.top(), screen.bottom());
+            const auto distance = dx * dx + dy * dy;
+            if (distance < best || (distance == best && screen.top() < side.top())) {
+                best = distance;
+                side = screen;
+            }
+        }
+        if (side.isEmpty()) return {};
         return jump(mac, side, p + QPoint(goLeft ? -1 : 1, 0),
                     {goLeft ? side.right() - pad : side.left() + pad, heightAt(p.y(), mac, side)});
     }
 
-    // The inner edge of the portrait display is shared with the center up to
-    // its bottom. Only the free portion below the center returns to the laptop.
-    if (horizontal && dx < 0 && right.contains(p) && right.contains(*prior) &&
-        p.x() == right.left() && awayFromCorners(right) &&
-        (center.isEmpty() || p.y() > center.bottom() + pad)) {
-        return jump(right, mac, p + QPoint(-1, 0), {mac.right() - pad, heightAt(p.y(), right, mac)});
-    }
-
-    // The left display has no free inner edge. Descend deliberately through
-    // the rightmost part of its bottom edge, never through the center seam.
-    if (dy > 0 && dy >= std::abs(dx) && left.contains(p) && left.contains(*prior) &&
-        p.y() == left.bottom() && p.x() <= left.right() - pad &&
-        p.x() > std::max(left.left() + pad, left.right() - returnWidth)) {
-        return jump(left, mac, p + QPoint(0, 1),
-                    {mac.left() + left.right() - p.x(), mac.top() + pad});
+    for (const auto &side : sides) {
+        if (!side.contains(p) || !side.contains(*prior)) continue;
+        // The portrait panel shares its inner edge with the center. Only
+        // return through a free portion below the center panel.
+        if (side.left() > mac.right() && horizontal && dx < 0 && p.x() == side.left() &&
+            awayFromCorners(side) && (center.isEmpty() || p.y() > center.bottom() + pad)) {
+            return jump(side, mac, p + QPoint(-1, 0), {mac.right() - pad, heightAt(p.y(), side, mac)});
+        }
+        // Descend through the rightmost part of a free left panel bottom edge.
+        if (side.right() < mac.left() && dy > 0 && dy >= std::abs(dx) && p.y() == side.bottom() &&
+            p.x() <= side.right() - pad && p.x() > std::max(side.left() + pad, side.right() - returnWidth)) {
+            return jump(side, mac, p + QPoint(0, 1),
+                        {mac.left() + side.right() - p.x(), mac.top() + pad});
+        }
     }
     return {};
 }

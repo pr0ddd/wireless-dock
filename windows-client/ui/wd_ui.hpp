@@ -16,6 +16,8 @@ class Panel final : public QObject {
     Q_PROPERTY(bool remoteLoaded READ remoteLoaded NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap config READ draft NOTIFY draftChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY draftChanged)
+    Q_PROPERTY(int centerIndex READ centerIndex NOTIFY draftChanged)
+    Q_PROPERTY(int macIndex READ macIndex NOTIFY draftChanged)
     Q_PROPERTY(QString draftValidation READ draftValidation NOTIFY draftChanged)
     Q_PROPERTY(QVariantList displays READ displays NOTIFY devicesChanged)
     Q_PROPERTY(QVariantList outputs READ outputs NOTIFY devicesChanged)
@@ -64,6 +66,8 @@ public:
     void setMacSize(int width, int height);
     QVariantMap draft() const;
     bool dirty() const;
+    int centerIndex() const;
+    int macIndex() const;
     QString draftValidation() const;
     Q_INVOKABLE bool apply();
     Q_INVOKABLE void discard();

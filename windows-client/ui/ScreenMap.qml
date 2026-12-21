@@ -2,7 +2,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// A single drawing in desk coordinates, clipped separately on four screens.
+// One drawing in desk coordinates, clipped to each external display and the laptop.
 // Drag previews stay in this component until release. Nothing on the wire
 // changes until the parent applies the draft.
 Item {
@@ -16,6 +16,14 @@ Item {
     required property color accent
     signal selected(int index)
 
+    readonly property int macIndex: tiles.length - 1
+    readonly property int centerIndex: Math.max(0, tiles.findIndex(m => m.role === "center"))
+    readonly property string topology: JSON.stringify(tiles.map(m => [m.role, m.screen, m.present]))
+    onTopologyChanged: {
+        // A reindexed drag must not move the display that took its place.
+        moving = -1
+        preview = null
+    }
     readonly property real minX: Math.min(...tiles.map(m => m.x))
     readonly property real minY: Math.min(...tiles.map(m => m.y))
     readonly property real spanX: Math.max(...tiles.map(m => m.x + m.width)) - minX
@@ -27,7 +35,7 @@ Item {
     property var preview: null
     property int moving: -1
     readonly property bool conflict: {
-        if (!preview || moving < 0 || !tiles[moving].enabled) return false
+        if (!preview || moving < 0 || !tiles[moving]?.enabled) return false
         const m = tiles[moving]
         return tiles.some((t,i) => i !== moving && t.enabled &&
             t.x + t.width > preview.x && t.x < preview.x + m.width &&
@@ -50,16 +58,18 @@ Item {
     }
 
     Repeater {
-        model: 4
+        model: map.tiles.length
         Item {
             id: tile
             required property int index
             objectName: "display" + index
-            readonly property var m: map.tiles[index]
+            visible: index < map.tiles.length
+            // Retiring delegates can live until the current binding pass ends.
+            readonly property var m: map.tiles[index] || map.tiles[map.macIndex]
             readonly property bool selected: map.active === index
-            readonly property bool laptop: index === 3
+            readonly property bool laptop: index === map.macIndex
             readonly property bool moving: map.moving === index && !!map.preview
-            readonly property bool live: m.enabled
+            readonly property bool live: m.enabled && (laptop || m.present !== false)
             readonly property var stream: laptop ? null : map.controller.liveFormats[m.role]
             readonly property string format: stream ? (stream.yuv444 ? "4:4:4" : "4:2:0")
                                                     + (stream.hidpi ? " · 2×" : " · 1×") : ""
@@ -115,7 +125,7 @@ Item {
             Canvas {
                 id: panorama
                 anchors.fill: parent
-                anchors.margins: tile.laptop ? 5 : 4
+                anchors.margins: Math.min(tile.laptop ? 5 : 4, Math.floor(Math.min(tile.width,tile.height)/3))
                 visible: tile.live && width > 1 && height > 1
                 property var layout: map.tiles
                 onLayoutChanged: requestPaint()
@@ -124,7 +134,7 @@ Item {
                     const c = getContext("2d")
                     c.clearRect(0,0,width,height)
                     const x0 = map.minX, x1 = x0+map.spanX
-                    const center = layout[1]
+                    const center = layout[map.centerIndex] || layout[0]
                     const h = center.height
                     const top = tile.m.y, left = tile.m.x
                     const blue = c.createLinearGradient(0,0,0,height)
@@ -204,14 +214,21 @@ Item {
                     font.family: Qt.platform.os === "windows" ? "Segoe UI Variable" : Qt.application.font.family
                     font.pixelSize: tile.width < 102 || tile.height < 88 ? 14 : 18
                     font.weight: Font.DemiBold
-                    text: tile.width > 71 ? map.labels[tile.index] : tile.laptop ? "Mac" : String(tile.index+1)
+                    text: {
+                        const name = map.labels[tile.index] || ""
+                        if (tile.laptop) return tile.width > 71 ? "MacBook" : "Mac"
+                        if (tile.width < 72 || (tile.width < 102 && name.startsWith("Display ")))
+                            return name.startsWith("Display ") ? name.substring(8) : String(tile.index+1)
+                        return name
+                    }
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: tile.ink
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     visible: tile.width > 68 && tile.height > 57
-                    text: !tile.live ? "Off" : tile.laptop ? "Primary" :
+                    text: !tile.live ? (tile.m.enabled ? "Offline" : "Off") : tile.laptop ? "Primary" :
                           tile.m.width + " × " + tile.m.height
                     font.pixelSize: tile.width < 110 ? 11 : 13
                     color: tile.live ? "#d0effe" : tile.ink
@@ -227,7 +244,8 @@ Item {
                 }
             }
             Rectangle {
-                visible: !tile.laptop && tile.live && tile.width > 70 && tile.height > 70 && tile.m.rotation !== 0
+                visible: !tile.laptop && tile.live && tile.width > 70 &&
+                         tile.height > (tile.stream ? 128 : 105) && tile.m.rotation !== 0
                 anchors.top: parent.top; anchors.topMargin: 9
                 anchors.right: parent.right; anchors.rightMargin: 10
                 width: 39; height: 20; radius: 4; color: "#be0a1823"
@@ -237,12 +255,18 @@ Item {
                 }
             }
             HoverHandler { id: pointer; cursorShape: tile.moving ? Qt.ClosedHandCursor : Qt.OpenHandCursor }
-            TapHandler { onTapped: map.selected(tile.index) }
+            TapHandler {
+                property string pressedLayout: ""
+                onPressedChanged: if (pressed) pressedLayout = map.topology
+                onTapped: if (pressedLayout === map.topology) map.selected(tile.index)
+            }
             DragHandler {
                 id: drag
                 target: null
                 cursorShape: Qt.ClosedHandCursor
+                property string gestureLayout: ""
                 function update() {
+                    if (map.moving !== tile.index || gestureLayout !== map.topology) return
                     map.preview = map.controller.snapMonitor(tile.index,
                        Math.round(tile.m.x + activeTranslation.x / map.zoom),
                        Math.round(tile.m.y + activeTranslation.y / map.zoom),
@@ -251,6 +275,7 @@ Item {
                 onActiveTranslationChanged: if (active && (activeTranslation.x || activeTranslation.y)) update()
                 onActiveChanged: {
                     if (active) {
+                        gestureLayout = map.topology
                         map.selected(tile.index)
                         map.moving = tile.index
                         update()
@@ -258,7 +283,8 @@ Item {
                         const snappedPoint = map.preview
                         map.moving = -1
                         map.preview = null
-                        if (snappedPoint) map.controller.moveMonitor(tile.index, snappedPoint.x, snappedPoint.y, 0)
+                        if (snappedPoint && gestureLayout === map.topology)
+                            map.controller.moveMonitor(tile.index, snappedPoint.x, snappedPoint.y, 0)
                     }
                 }
             }
