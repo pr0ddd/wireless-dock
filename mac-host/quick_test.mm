@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "quick_brightness.hpp"
+#include "dock_application.hpp"
 #include "quick_brightness_p.hpp"
 #include <monitor_profile.hpp>
 #include <QApplication>
@@ -29,7 +29,7 @@ static QVariantMap fixture(int count) {
 
 int main(int argc,char** argv) {
   @autoreleasepool {
-    QApplication app(argc,argv);
+    wd::DockApplication app(argc,argv);
     app.setQuitOnLastWindowClosed(false);
     const auto id=QStringLiteral("local.wirelessdock.Host");
     EXPECT(wd::brightnessLink(QUrl("local.wirelessdock.host://brightness"),id));
@@ -40,6 +40,25 @@ int main(int argc,char** argv) {
     QAction settings,connection;
     menu.addAction(&settings);
     EXPECT(menu.toNSMenu()!=nil);
+    // Only the isolated sandbox-to-host test installs this test bundle.
+    if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.wirelessdock.ControlsTest"]) {
+        EXPECT(panel.loadRemote(fixture(3),true));
+        panel.setRemoteAvailable(true);
+        panel.setConnected(true);
+        wd::QuickBrightness quick(panel,menu,settings,connection);
+        app.brightness=&quick;
+        if (app.pendingBrightness) QTimer::singleShot(180,&quick,&wd::QuickBrightness::show);
+        QTimer poll;
+        QObject::connect(&poll,&QTimer::timeout,&app,[&]{
+            if (!quick.isVisible()) return;
+            NSURL* dir=[NSBundle.mainBundle.bundleURL URLByDeletingLastPathComponent];
+            NSURL* result=[dir URLByAppendingPathComponent:@"link-result.txt"];
+            app.exit([@"shown" writeToURL:result atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 0 : 1);
+        });
+        poll.start(100);
+        QTimer::singleShot(6000,&app,[&]{app.exit(3);});
+        return app.exec();
+    }
     auto pop=[[WDBrightnessPopover alloc] initWithStatusItem:app.arguments().contains("--show")];
     pop.panel=&panel;
     pop.settingsAction=&settings;

@@ -15,9 +15,12 @@ struct ShowBrightness: AppIntent {
         let bundle = Bundle.main
         let host = bundle.bundleURL.deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        guard host.pathExtension == "app", let id = Bundle(url: host)?.bundleIdentifier,
-              bundle.bundleIdentifier == id + ".Brightness",
-              let url = URL(string: id.lowercased() + "://brightness") else {
+        // The extension sandbox can read its own Info.plist, but the
+        // containing application's bundle metadata may be inaccessible.
+        let suffix = ".Brightness"
+        guard host.pathExtension == "app", let id = bundle.bundleIdentifier,
+              id.hasSuffix(suffix),
+              let url = URL(string: id.dropLast(suffix.count).lowercased() + "://brightness") else {
             throw CocoaError(.fileNoSuchFile)
         }
         let configuration = NSWorkspace.OpenConfiguration()
@@ -27,6 +30,7 @@ struct ShowBrightness: AppIntent {
     }
 }
 
+#if !WD_CONTROL_LINK_TEST
 @main
 struct BrightnessControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
@@ -39,3 +43,4 @@ struct BrightnessControl: ControlWidget {
         .description("Adjust the backlight of each Wireless Dock display.")
     }
 }
+#endif

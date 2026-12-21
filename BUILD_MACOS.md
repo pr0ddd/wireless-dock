@@ -127,6 +127,17 @@ Never change the signature of a running host during a session.
 
 ## Diagnostic commands
 
+For an end-to-end check of the brightness control, run these commands from
+a logged-in Mac after configuring CMake with testing enabled. The test
+packages an isolated receiver with synthetic monitor values, signs a
+sandboxed copy of the Swift action locally and checks that its URL opens
+the AppKit popover. It does not connect to a PC or change a backlight.
+
+```sh
+cmake --build build/dock --target wd_quick_test
+python3 scripts/test-controls.py
+```
+
 ```sh
 build/dock/mac-host/displays/wd-display-probe
 build/dock/mac-host/capture/wd-capture-probe

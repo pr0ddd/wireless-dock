@@ -22,6 +22,7 @@ public:
     QuickBrightness(ui::Panel& panel, QMenu& menu, QAction& settings, QAction& connection);
     ~QuickBrightness() override;
     void show();
+    bool isVisible() const;
     void sync();
 };
 }

@@ -7,9 +7,7 @@
 #include "panel_bridge.hpp"
 #include <QApplication>
 #include <QMenu>
-#include "quick_brightness.hpp"
-#include <QFileOpenEvent>
-#include <QPointer>
+#include "dock_application.hpp"
 #include <QScreen>
 #include <QInputDialog>
 #include <QDesktopServices>
@@ -25,24 +23,6 @@
 #include <unistd.h>
 #include <cstdio>
 using namespace wd;
-
-class DockApplication final : public QApplication {
-public:
-    using QApplication::QApplication;
-    bool pendingBrightness = false;
-    QPointer<QuickBrightness> brightness;
-    bool event(QEvent* e) override {
-        if (e->type() == QEvent::FileOpen &&
-            brightnessLink(static_cast<QFileOpenEvent*>(e)->url(),
-                           QString::fromNSString(NSBundle.mainBundle.bundleIdentifier))) {
-            // Let Control Center finish dismissing before opening a transient popover.
-            if (brightness) QTimer::singleShot(180,brightness.data(),&QuickBrightness::show);
-            else pendingBrightness=true;
-            return true;
-        }
-        return QApplication::event(e);
-    }
-};
 
 class Card final: public QWidget {
     int index;

@@ -271,6 +271,7 @@ QuickBrightness::QuickBrightness(ui::Panel& panel,QMenu& menu,QAction& settings,
     connect(&connection,&QAction::changed,this,changed);
 }
 QuickBrightness::~QuickBrightness(){ [d->pop shutdown]; }
+bool QuickBrightness::isVisible() const { return d->pop.popover.shown; }
 void QuickBrightness::show(){ [d->pop present]; }
 void QuickBrightness::sync(){ [d->pop refresh]; }
 }
