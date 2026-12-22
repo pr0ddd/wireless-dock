@@ -47,6 +47,9 @@ public:
     QByteArray fingerprint() const;
     QSslCertificate cert() const { return socket.peerCertificate(); }
     QString address() const { return socket.peerAddress().toString(); }
+    quint16 localPort() const { return socket.localPort(); }
+    qintptr socketDescriptor() const { return socket.socketDescriptor(); }
+    qint64 plaintextPending() const { return socket.bytesToWrite(); }
     qint64 pending() const { return socket.bytesToWrite()+socket.encryptedBytesToWrite(); }
     void arm(int timeoutMs=4000);
     bool open() const { return !ended && socket.isEncrypted(); }

@@ -1,5 +1,9 @@
 # Benchmarks on the M4 Pro and RTX 4090
 
+The [frame drop study](drop-analysis.md) measures three simultaneous HEVC
+4:4:4 streams at 120 FPS and 60 Mbps each. It uses a different profile
+from the bitrate comparison below.
+
 ## Four bitrate profiles on three LG monitors
 
 On December 21, 2026, the standard Mac host drove three virtual displays at

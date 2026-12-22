@@ -99,11 +99,21 @@ one access unit of up to 8 MiB. JSON
 records for startup, negotiation, statistics and settings allow up to 1 MiB.
 
 Separate TCP connections isolate video backlogs. Retransmission can still
-delay later frames on the same connection, especially on Wi-Fi. When a
-send queue exceeds its limit, the host drops frames and requests a keyframe
-before resuming that track. A UDP/FEC comparison would require a separate
-benchmark. See the [Dock measurements](benchmarks/README.md) for results
-specific to this transport.
+delay later frames on the same connection, especially on Wi-Fi. Each track
+checks the pending plain and encrypted bytes before sending a frame. A
+single HEVC keyframe can leave more than the soft budget of about 29 ms
+at the target bitrate. The host can still send up to two frames during
+the next 1.5 frame intervals (at most 16 ms), without adding a timer to
+normal delivery. A backlog of at least 1 MiB or three soft budgets,
+whichever is larger, normally bypasses that grace period. One large
+keyframe sent from below the soft limit can leave a larger residual.
+While that residual is shrinking, the same time and frame limits apply
+to deltas no larger than the soft budget. The exception requires the
+pending bytes plus the delta payload to fit within 2 MiB.
+Persistent pressure drops
+frames and triggers one pending request for a new keyframe after the queue
+drains. Each track can request a refresh at most once per 120 ms.
+See the [send queue experiment](benchmarks/drop-analysis.md).
 
 ## Display mapping, capture and presentation
 
@@ -216,7 +226,9 @@ send backlog and waiting for a keyframe. The client compares successive
 reports and separately counts decoder queue drops and presentation
 replacements. A full local send queue does not establish network packet
 loss. The client reports measured round-trip time and leaves packet loss
-and end-to-end latency unavailable.
+and end-to-end latency unavailable. The per-interval `pressure` fields
+record the peak pending bytes, budget, number of frames over budget and
+refresh requests. A threshold crossing alone no longer counts as a drop.
 
 ## Licensing
 

@@ -96,7 +96,8 @@ int main(int argc,char** argv){
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        const int seconds=argc==2?atoi(argv[1]):0;
+        const bool stepped=argc==2 && !strcmp(argv[1],"--step");
+        const int seconds=stepped?60:(argc==2?atoi(argv[1]):0);
         if(seconds<5 || seconds>120) return 2;
         std::array<NSScreen*,3> outputs{};
         for(NSScreen* s in NSScreen.screens){
@@ -142,6 +143,26 @@ int main(int argc,char** argv){
             title.frame=CGRectMake(0,0,w,34);
             [view.layer addSublayer:title];
             [windows addObject:window];
+        }
+        // Keep the content and the capture configuration constant. Only
+        // the number of displays with moving content changes per step.
+        auto setMotion=^(int count){
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            for(int i=0;i<3;++i){
+                NSPanel* panel=windows[i];
+                panel.contentView.layer.speed=(i==1 || (i==0 && count>=2) || count==3) ? 1 : 0;
+            }
+            [CATransaction commit];
+            NSLog(@"Moving displays %d",count);
+        };
+        if(stepped){
+            setMotion(1);
+            for(int k=1;k<5;++k){
+                [NSTimer scheduledTimerWithTimeInterval:k*12 repeats:NO block:^(NSTimer*){
+                    setMotion(3-std::abs(2-k));
+                }];
+            }
         }
         for(NSPanel* window in windows) [window orderFrontRegardless];
         [CATransaction flush];

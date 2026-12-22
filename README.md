@@ -178,7 +178,10 @@ stages with a nonzero total appear.
 
 A growing send queue can indicate congestion. It does not measure packet loss.
 Check the negotiated Ethernet speed on both ends and compare link events with
-session timeouts before changing the bitrate.
+session timeouts before changing the bitrate. A large keyframe can briefly
+exceed the send budget even on a gigabit link. The
+[drop analysis](benchmarks/drop-analysis.md) shows how to distinguish
+these bursts from capture replacement and presentation delays.
 
 ### Measurements
 

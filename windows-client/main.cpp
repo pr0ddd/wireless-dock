@@ -293,6 +293,24 @@ int main(int argc,char** argv){
             trace(QString("DDC track %1 unavailable: %2").arg(i).arg(why));
         });
 #endif
+        if(app->arguments().contains("--diagnose")){
+            // Local, opt-in performance counters only. Keep at most two
+            // segments and never write frame data or the paired profile.
+            const auto path=root+"/performance.jsonl";
+            QObject::connect(&client,&Client::measured,&panel,[path](QJsonObject row) {
+                row["time"]=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+                const auto data=json(row)+'\n';
+                QFile log(path);
+                constexpr qint64 limit=4*1024*1024;
+                if(data.size()>limit) return;
+                if(log.size()+data.size()>limit){
+                    const QString archive=path+".previous";
+                    if(QFile::exists(archive) && !QFile::remove(archive)) return;
+                    if(!QFile::rename(path,archive)) return;
+                }
+                if(log.open(QIODevice::WriteOnly | QIODevice::Append)) log.write(data);
+            });
+        }
         if(app->arguments().contains("--measure-fps")){
             QObject::connect(&client,&Client::stats,&panel,[trace,remaining=30](QString report) mutable {
                 if(remaining<=0) return;
