@@ -49,7 +49,13 @@ struct Workspace::Impl : QObject {
         connect(&keep,&QTimer::timeout,this,[this]{
             if(pointer.local() || pointer.returning()) return;
             hadKey|=focus.key();
-            if((hadKey && !focus.key()) || wait.elapsed()>2000) return leave();
+            if((hadKey && !focus.key()) || wait.elapsed()>2000){
+                if(preparing)
+                    emit host.status(!streamReady ? "Waiting for stream cursor timed out" :
+                                     !focus.key() ? "Windows control could not get keyboard focus" :
+                                                    "Windows control could not capture the pointer");
+                return leave();
+            }
             if(!preparing) send({{"op","keep"}});
         });
         focus.leave=[this]{leave();};
@@ -257,7 +263,7 @@ struct Workspace::Impl : QObject {
             back=clampPoint(r.adjusted(12,12,-12,-12),returnPoint);
             shelf.hide();
             holding=originStream(tiles,origin);
-            focus.show(r,t.role);
+            focus.show(r);
             if(holding<0 && !focus.exclusive()){
                 focus.hide();
                 panel.setStatus("Cannot capture the pointer. Check Accessibility for Wireless Dock Host.");
@@ -267,7 +273,7 @@ struct Workspace::Impl : QObject {
             hadKey=focus.key();
         }
         pointer.enter(origin,target,clampPoint(t.logical,pos));
-        pendingMotion=false;focus.rename(t.role);
+        pendingMotion=false;
         wait.restart();keep.start(400);
         if(!first) return beginControl(false);
         preparing=true;
@@ -362,7 +368,10 @@ Workspace::~Workspace()=default;
 QString Workspace::focusStatus() const {
     const auto at=d->at(QCursor::pos());
     const bool parked=at>=0 && at==d->pointer.origin;
-    return QString("Windows focus acknowledged · key=%1 hidden=%2 relative=%3 exclusive=%4 onOrigin=%5")
-        .arg(d->focus.key()).arg(d->focus.hidden()).arg(d->focus.relative()).arg(d->focus.exclusive()).arg(parked);
+    const auto origin=d->pointer.origin;
+    const auto role=origin>=0 && origin<d->tiles.size() ? d->tiles[origin].role : QStringLiteral("unknown");
+    return QString("Windows focus acknowledged · key=%1 hidden=%2 relative=%3 exclusive=%4 onOrigin=%5 from=%6 active=%7")
+        .arg(d->focus.key()).arg(d->focus.hidden()).arg(d->focus.relative()).arg(d->focus.exclusive()).arg(parked)
+        .arg(role).arg(NSApp.isActive);
 }
 }

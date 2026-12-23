@@ -137,11 +137,11 @@ shares that edge. Adjacent displays retain the distance travelled past
 their shared edge.
 
 Each handoff has a turn number. Before sending the entry request, the
-host waits for the [control panel](mac-host/focus_panel.mm) to become
-the foreground key window. For a streamed origin it also waits for
-ScreenCaptureKit to exclude the cursor. Motion continues to accumulate
-during setup. The PC must acknowledge this turn before it receives any
-clicks or keystrokes.
+host waits for key focus on an [invisible panel](mac-host/focus_panel.mm)
+on the source display. The panel can accept input without activating the
+settings window. For a streamed origin the host also waits for
+ScreenCaptureKit to exclude the cursor. Motion accumulates during setup.
+The PC must acknowledge this turn before it receives clicks or keystrokes.
 
 The Mac detaches the pointer from the trackpad and hides it. On the
 built-in display the host places the hidden pointer under a transparent

@@ -45,7 +45,7 @@ desktop. The editor follows the displays Windows detects.
    display. Grant the Mac host **Accessibility** for exclusive pointer
    control. This is required to cross from the built-in display.
    Move across the edge or use **Focus Windows** and click a Windows
-   window to type there. The Mac displays a focus indicator. Return through
+   window to type there. Return through
    the edge, press Control + Option + Esc or double-tap Esc. The PC can
    release control locally with Ctrl + Alt + F12. Hybrid mode keeps input
    from the PC to the Mac switched off.

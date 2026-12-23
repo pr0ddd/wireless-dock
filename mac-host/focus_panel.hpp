@@ -14,9 +14,8 @@ class FocusPanel {
 public:
     FocusPanel();
     ~FocusPanel();
-    void show(QRect where,QString role);
+    void show(QRect where);
     static QPoint guardPoint(QRect display,bool dockBelow);
-    void rename(QString role);
     void hide(std::optional<QPoint> landing={});
     bool key() const;
     bool activating() const;

@@ -23,17 +23,21 @@ alone cannot verify a handoff.
 
 ## Local implementation
 
-[Apple documents foreground ownership](https://developer.apple.com/documentation/coregraphics/cgassociatemouseandmousecursorposition%28_%3A%29)
-as a condition of detaching the pointer. Key status on a nonactivating
-panel alone is insufficient. The control panel now participates in app
-activation. While it activates, the host accumulates motion intended for
-Windows. [Activation can be denied](https://developer.apple.com/documentation/appkit/nsapplication/activate%28%29).
-The PC receives no entry request on failure. Rapid re-entry issues a new
-activation request to cancel any pending yield to the previous app.
+A request to [activate an app](https://developer.apple.com/documentation/appkit/nsapplication/activate%28%29)
+can be denied. Requiring global activation caused missed crossings. The
+host uses a borderless nonactivating panel and checks its key focus.
+It does not raise settings or show a banner. On the built-in display
+the host also requires the Accessibility motion filter. [Quartz cursor
+detachment](https://developer.apple.com/documentation/coregraphics/cgassociatemouseandmousecursorposition%28_%3A%29)
+must succeed. Test on a real Mac because foreground ownership can affect
+the result.
 
-The built-in panel uses a transparent guard on the originating screen.
-The host hides the pointer before moving it under the guard, and renews
-the hide on the first physical motion. [Warping](https://developer.apple.com/documentation/coregraphics/cgwarpmousecursorposition%28_%3A%29)
+The host hides the pointer before moving it under the guard on the
+originating screen. On the built-in display the next workspace poll
+renews hiding after the local hover event, and the first motion renews it
+once more. Each successful hide is balanced at the return location.
+No show request occurs during the handoff.
+[Warping](https://developer.apple.com/documentation/coregraphics/cgwarpmousecursorposition%28_%3A%29)
 does not generate a move event. A separate local event with zero deltas
 and a process-specific tag tells the old hover target about the move.
 It is excluded from Windows input.

@@ -75,8 +75,9 @@ ctest --test-dir build/dock --output-on-failure
 For an interactive check of Hybrid input, run
 `bash scripts/test-focus-macos.sh` on an unlocked Mac. The test starts
 a menu bar process in the background, briefly takes pointer focus for
-250 ms and restores it. It checks foreground activation and release
-without connecting to a PC. It does not test the installed host's
+250 ms and restores it. It checks key focus, pointer release and return
+to the previously active application without connecting to a PC. It does
+not test the installed host's
 Accessibility grant or the visibility of the cursor on a physical screen.
 
 For the signed integration check, quit any running host and use a build

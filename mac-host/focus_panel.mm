@@ -9,8 +9,8 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
-// The control surface owns both key and main focus during a handoff.
-// Activating the settings window would expose it above the user's work.
+// A nonactivating panel can own key focus while the user's Mac app
+// remains frontmost. It has no visible controls or window decoration.
 @interface WDControlSurface : NSView
 @property(strong) NSCursor* blank;
 @end
@@ -28,7 +28,7 @@
 @end
 @implementation WDControlPanel
 - (BOOL)canBecomeKeyWindow {return YES;}
-- (BOOL)canBecomeMainWindow {return YES;}
+- (BOOL)canBecomeMainWindow {return NO;}
 - (void)resignKeyWindow {
     [super resignKeyWindow];
     if(self.lostFocus) self.lostFocus();
@@ -88,44 +88,43 @@ struct FocusPanel::Impl {
     FocusPanel& owner;
     WDControlPanel* panel;
     NSRunningApplication* previousApp;
-    NSTextField* caption;
     WDControlSurface* surface;
     QHash<unsigned,int> pressed;
     QSet<unsigned> equivalents;
     QElapsedTimer escape;
     PointerCapture capture;
-    bool opened=false,hidden=false,relative=false,restoreCoalescing=false;
+    bool opened=false,relative=false,restoreCoalescing=false;
+    bool awaitingHover=false,firstMotion=false;
+    int hides=0;
     CGDirectDisplayID display=0;
     QRect frame;
     desk::WarpDelta warp;
-    bool refreshOnMotion=false;
     void conceal(){
         [surface.blank set];
-        // Releasing the Dock can reset the image after a successful hide.
-        // Match the hide count, including on an interrupted handoff.
-        if(hidden && CGDisplayShowCursor(display)!=kCGErrorSuccess) return;
-        hidden=CGDisplayHideCursor(display)==kCGErrorSuccess;
+        // Never show the arrow in the middle of a handoff. Quartz counts
+        // successful hides. Unwind them only at the return location.
+        if(CGDisplayHideCursor(display)==kCGErrorSuccess) ++hides;
     }
     void moved(QPointF d,bool drag){
         if(!opened || !owner.motion) return;
-        const auto motion=warp.physical(d);
-        if(refreshOnMotion && !motion.isNull()){
-            refreshOnMotion=false;
+        const auto step=warp.physical(d);
+        if(firstMotion && !step.isNull()){
+            firstMotion=false;
             conceal();
         }
-        owner.motion(motion,drag);
+        owner.motion(step,drag);
     }
     void releasePointer(std::optional<QPoint> landing={}){
         capture.stop();
-        refreshOnMotion=false;
         warp.reset();
+        awaitingHover=firstMotion=false;
         // Land while the control panel still owns the hidden cursor.
         if(relative){CGAssociateMouseAndMouseCursorPosition(true);relative=false;}
         if(landing){
             CGWarpMouseCursorPosition(CGPointMake(landing->x(),landing->y()));
             CGAssociateMouseAndMouseCursorPosition(true);
         }
-        if(hidden){CGDisplayShowCursor(display);hidden=false;}
+        while(hides>0){CGDisplayShowCursor(display);--hides;}
         if(previousApp && !previousApp.isTerminated && NSApp.isActive && panel.isKeyWindow){
             if(@available(macOS 14,*)){
                 [NSApp yieldActivationToApplication:previousApp];
@@ -142,11 +141,12 @@ struct FocusPanel::Impl {
         };
         capture.cancel=[this]{if(opened && owner.leave) owner.leave();};
         panel=[[WDControlPanel alloc] initWithContentRect:NSMakeRect(0,0,400,200)
-            styleMask:NSWindowStyleMaskBorderless
+            styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
             backing:NSBackingStoreBuffered defer:NO];
         panel.releasedWhenClosed=NO;
         panel.hidesOnDeactivate=NO;
         panel.floatingPanel=YES;
+        panel.animationBehavior=NSWindowAnimationBehaviorNone;
         panel.becomesKeyOnlyIfNeeded=NO;
         panel.acceptsMouseMovedEvents=YES;
         panel.ignoresMouseEvents=NO;
@@ -162,15 +162,6 @@ struct FocusPanel::Impl {
         }];
         surface.blank=[[NSCursor alloc] initWithImage:clear hotSpot:NSZeroPoint];
         panel.contentView=surface;
-        caption=[NSTextField labelWithString:@""];
-        caption.alignment=NSTextAlignmentCenter;
-        caption.textColor=NSColor.whiteColor;
-        caption.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-        caption.wantsLayer=YES;
-        caption.layer.cornerRadius=9;
-        caption.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.05 green:0.14 blue:0.20 alpha:0.93].CGColor;
-        caption.cell.wraps=NO;
-        [surface addSubview:caption];
         panel.forwardEvent=^BOOL(NSEvent* e){return opened && handle(e);};
         panel.lostFocus=^{if(opened && relative && owner.leave) owner.leave();};
     }
@@ -252,7 +243,7 @@ struct FocusPanel::Impl {
 
 FocusPanel::FocusPanel():d(std::make_unique<Impl>(*this)){}
 FocusPanel::~FocusPanel()=default;
-void FocusPanel::show(QRect where,QString role){
+void FocusPanel::show(QRect where){
     const auto top=NSMaxY(NSScreen.screens.firstObject.frame);
     d->previousApp=NSApp.isActive ? nil : NSWorkspace.sharedWorkspace.frontmostApplication;
     [d->panel setFrame:NSMakeRect(where.left(),top-where.y()-where.height(),where.width(),where.height()) display:NO];
@@ -261,16 +252,11 @@ void FocusPanel::show(QRect where,QString role){
     // Cover the source edge before taking the mouse away from the Dock.
     // The panel is ordered out synchronously on loss of control.
     d->panel.level=CGDisplayIsBuiltin(d->display) ? NSScreenSaverWindowLevel : NSPopUpMenuWindowLevel;
-    d->caption.frame=NSMakeRect((where.width()-300)/2.,where.height()-76,300,26);
-    rename(role);
     [d->surface.blank set];
     [d->panel makeFirstResponder:d->surface];
-    [d->panel makeKeyAndOrderFront:nil];
-    [d->panel makeMainWindow];
-    // A rapid re-entry can race an outstanding yield to the previous app.
-    // Activating also cancels that yield when we are still foreground.
-    if(@available(macOS 14,*)) [NSApp activate];
-    else if(!NSApp.isActive) [NSApp activateIgnoringOtherApps:YES];
+    [d->panel orderFrontRegardless];
+    [d->panel makeKeyWindow];
+    [d->panel displayIfNeeded];
     d->frame=where;
     d->restoreCoalescing=NSEvent.isMouseCoalescingEnabled;
     if(d->restoreCoalescing) NSEvent.mouseCoalescingEnabled=NO;
@@ -281,12 +267,24 @@ QPoint FocusPanel::guardPoint(QRect r,bool dockBelow){
     return dockBelow ? QPoint(r.right()-7,r.center().y()) : QPoint(r.center().x(),r.bottom()-7);
 }
 bool FocusPanel::acquire(){
-    if(!d->opened || !NSApp.isActive || !d->panel.isKeyWindow) return false;
-    if(d->relative) return d->hidden;
+    if(!d->opened || !d->panel.isKeyWindow) return false;
+    if(d->relative){
+        // Returning from the local hover event can restore a system cursor.
+        // Renew the hide before enabling Windows, even for a stationary hand.
+        if(d->awaitingHover){
+            d->awaitingHover=false;
+            d->conceal();
+            d->firstMotion=true;
+        }
+        return d->hides>0;
+    }
     if(CGAssociateMouseAndMouseCursorPosition(false)!=kCGErrorSuccess) return false;
     d->relative=true;
     d->conceal();
-    if(!d->hidden) return false;
+    if(!d->hides){
+        if(leave) leave();
+        return false;
+    }
     auto hover=QCursor::pos();
     if(CGDisplayIsBuiltin(d->display)){
         // Keep the tip on an exposed edge of the source panel, outside
@@ -300,27 +298,26 @@ bool FocusPanel::acquire(){
         }
         d->warp.reset(target-hover);
         hover=target;
-        d->refreshOnMotion=true;
+        d->awaitingHover=true;
     }
     if(d->capture.active() && !PointerCapture::postLocalMove(hover)){
         if(leave) leave();
         return false;
     }
-    return true;
+    // On the built-in screen, let AppKit dispatch the local move before
+    // the next workspace poll completes ownership. Motion is already buffered.
+    return !d->awaitingHover;
 }
 #ifdef WD_HANDOFF_CHECK
 void FocusPanel::replayMotion(QPointF step){d->moved(step,false);}
 #endif
-void FocusPanel::rename(QString role){
-    d->caption.stringValue=[NSString stringWithFormat:@"Windows · %@     ⌃⌥ Esc  ·  Return to Mac",role.toNSString()];
-}
 void FocusPanel::hide(std::optional<QPoint> landing){
     d->opened=false;
     d->releasePointer(landing);
     [NSCursor.arrowCursor set];
     d->pressed.clear();d->equivalents.clear();d->escape.invalidate();
 }
-bool FocusPanel::hidden() const {return d->hidden;}
+bool FocusPanel::hidden() const {return d->hides>0;}
 bool FocusPanel::relative() const {return d->relative;}
 bool FocusPanel::key() const {return d->panel.isKeyWindow;}
 bool FocusPanel::activating() const {return d->panel.isMainWindow || d->panel.isVisible;}

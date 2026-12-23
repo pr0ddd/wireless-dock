@@ -22,5 +22,6 @@ open -gnW --stderr "$stage/result.log" "$app" --args --handoff
 mv "$app" "$stage/PanelSmoke.inactive"
 cat "$stage/result.log"
 grep -q '^before active=0' "$stage/result.log"
-grep -q '^focused=1 onSource=1 foreground=1' "$stage/result.log"
+grep -q '^focused=1 onSource=1 ' "$stage/result.log"
 grep -q '^released=1' "$stage/result.log"
+grep -q '^restored=1' "$stage/result.log"

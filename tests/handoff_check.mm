@@ -109,7 +109,7 @@ int checkHandoff(QGuiApplication& app){
             };
             panel.input=[](auto){};
             panel.motion=[&](QPointF d,bool){travel+=d;};
-            panel.show(r,"Test");
+            panel.show(r);
             QElapsedTimer timeout;timeout.start();
             bool acquired=false;
             while(!lost && timeout.elapsed()<800){
@@ -117,7 +117,7 @@ int checkHandoff(QGuiApplication& app){
                 pump(5);
             }
             const bool ready=acquired && panel.hidden() && panel.relative() && panel.key() &&
-                             panel.exclusive() && NSApp.isActive;
+                             panel.exclusive();
             if(!ready){
                 fprintf(stderr,"Handoff unavailable active=%d key=%d exclusive=%d\n",
                         NSApp.isActive,panel.key(),panel.exclusive());
@@ -125,6 +125,7 @@ int checkHandoff(QGuiApplication& app){
                 panel.leave={};panel.motion={};
                 return false;
             }
+            const bool active=NSApp.isActive;
             const int initial=sample(filter,area);
             pump(15);
             const bool clean=travel.isNull();
@@ -157,8 +158,8 @@ int checkHandoff(QGuiApplication& app){
             const bool calibrated=before>=8 && after>=8 && before<=1500 && after<=1500;
             const bool invisible=initial>=0 && initial<4 && moving>=0 && moving<4 && settled>=0 && settled<4;
             const bool ok=calibrated && ready && held && !lost && exact && returned && invisible;
-            fprintf(stderr,"Handoff ready=%d held=%d lost=%d clean=%d exact=%d returned=%d ink=%d/%d/%d/%d/%d passed=%d\n",
-                ready,held,lost,clean,exact,returned,before,initial,moving,settled,after,ok);
+            fprintf(stderr,"Handoff ready=%d held=%d lost=%d clean=%d exact=%d returned=%d ink=%d/%d/%d/%d/%d active=%d passed=%d\n",
+                ready,held,lost,clean,exact,returned,before,initial,moving,settled,after,active,ok);
             panel.leave={};panel.motion={};
             return ok;
         };

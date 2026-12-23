@@ -24,17 +24,25 @@ int main(int argc,char** argv){
             panel.leave=[&]{panel.hide(start);app.exit(5);};
             QTimer::singleShot(100,&app,[&]{
                 std::fprintf(stderr,"before active=%d\n",NSApp.isActive);
-                panel.show(screen->geometry(),"Test");
-                QTimer::singleShot(250,&app,[&]{
+                const auto previous=NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+                panel.show(screen->geometry());
+                panel.acquire();
+                QTimer::singleShot(250,&app,[&,previous]{
                     const bool focused=panel.acquire() && panel.key() && panel.activating() && panel.hidden() &&
-                                       panel.relative() && NSApp.isActive;
+                                       panel.relative();
                     const bool onSource=screen->geometry().contains(QCursor::pos());
-                    std::fprintf(stderr,"focused=%d onSource=%d foreground=%d\n",focused,onSource,NSApp.isActive);
+                    const auto front=NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+                    std::fprintf(stderr,"focused=%d onSource=%d foreground=%d sameApp=%d\n",
+                                 focused,onSource,NSApp.isActive,front==previous);
                     panel.hide(start);
                     const bool released=!panel.hidden() && !panel.relative() && !panel.key() &&
                                         !panel.exclusive() && !panel.activating();
                     std::fprintf(stderr,"released=%d\n",released);
-                    app.exit(focused && onSource && released ? 0 : 7);
+                    QTimer::singleShot(100,&app,[&,previous,focused,onSource,released]{
+                        const bool restored=NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==previous;
+                        std::fprintf(stderr,"restored=%d\n",restored);
+                        app.exit(focused && onSource && released && restored ? 0 : 7);
+                    });
                 });
             });
             return app.exec();
