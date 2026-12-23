@@ -22,13 +22,20 @@ int main(int argc,char** argv){
             panel.input=[](auto){};
             panel.leave=[&]{panel.hide(start);app.exit(5);};
             QTimer::singleShot(100,&app,[&]{
-                if(!panel.show(screen->geometry(),"Test")) return app.exit(6);
+                std::fprintf(stderr,"before active=%d\n",NSApp.isActive);
+                if(!panel.show(screen->geometry(),"Test")){
+                    std::fprintf(stderr,"Panel failed to start\n");
+                    return app.exit(6);
+                }
                 QTimer::singleShot(250,&app,[&]{
                     const bool focused=panel.key() && panel.activating() && panel.hidden() &&
                                        panel.relative() && NSApp.isActive;
                     std::fprintf(stderr,"focused=%d %s\n",focused,qPrintable(panel.takeMotionStats()));
                     panel.hide(start);
-                    app.exit(focused && !panel.hidden() && !panel.relative() && !panel.key() ? 0 : 7);
+                    const bool released=!panel.hidden() && !panel.relative() && !panel.key() &&
+                                        !panel.exclusive() && !panel.activating();
+                    std::fprintf(stderr,"released=%d\n",released);
+                    app.exit(focused && released ? 0 : 7);
                 });
             });
             return app.exec();

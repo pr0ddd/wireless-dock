@@ -72,6 +72,13 @@ cmake --build build/dock --parallel 6
 ctest --test-dir build/dock --output-on-failure
 ```
 
+For an interactive check of Hybrid input, run
+`bash scripts/test-focus-macos.sh` on an unlocked Mac. The test starts
+a menu bar process in the background, briefly takes pointer focus for
+250 ms and restores it. It checks foreground activation and release
+without connecting to a PC. It does not test the installed host's
+Accessibility grant or the visibility of the cursor on a physical screen.
+
 Build the [Windows client package](BUILD_WINDOWS.md) on Windows.
 The [upstream Sunshine build report](docs/upstream-sunshine.md) covers
 a separate build of the original Sunshine target.

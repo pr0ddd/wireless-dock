@@ -137,7 +137,7 @@ struct FocusPanel::Impl {
         capture.move=[this](QPointF delta,bool drag,double stamp){forward(delta,drag,stamp);};
         capture.cancel=[this]{if(opened && owner.leave) owner.leave();};
         panel=[[WDControlPanel alloc] initWithContentRect:NSMakeRect(0,0,400,200)
-            styleMask:NSWindowStyleMaskBorderless
+            styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
             backing:NSBackingStoreBuffered defer:NO];
         panel.releasedWhenClosed=NO;
         panel.hidesOnDeactivate=NO;
@@ -257,12 +257,19 @@ bool FocusPanel::show(QRect where,QString role){
     [d->panel orderFrontRegardless];
     [d->panel makeKeyWindow];
     [d->panel makeMainWindow];
-    if(!d->panel.isMainWindow || !d->panel.isKeyWindow){hide();return false;}
+    // A background menu-bar process may still be awaiting activation.
+    // The panel can accept key events during that transition. AppKit can
+    // assign main status later, so do not abort the handoff here.
     if(!NSApp.isActive){
         auto* impl=d.get();
         d->activation=[NSNotificationCenter.defaultCenter
             addObserverForName:NSApplicationDidBecomeActiveNotification object:NSApp queue:nil
-            usingBlock:^(NSNotification*){if(impl->opened) impl->hold();}];
+            usingBlock:^(NSNotification*){
+                if(!impl->opened) return;
+                [impl->panel makeMainWindow];
+                [impl->panel makeKeyWindow];
+                impl->hold();
+            }];
         if(@available(macOS 14,*)) [NSApp activate];
         else [NSApp activateIgnoringOtherApps:YES];
     }
@@ -272,7 +279,8 @@ bool FocusPanel::show(QRect where,QString role){
     d->events=0;d->ageUs=0;
     d->hold();
     d->usedCapture=d->capture.start();
-    if(!d->hidden || !d->panel.isKeyWindow || !d->relative){
+    if(!d->hidden || !d->relative){
+        NSLog(@"Cannot hold pointer hidden=%d relative=%d",d->hidden,d->relative);
         hide(start);
         return false;
     }
