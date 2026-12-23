@@ -15,6 +15,7 @@ public:
     FocusPanel();
     ~FocusPanel();
     bool show(QRect where,QString role);
+    bool park();
     void rename(QString role);
     void hide(std::optional<QPoint> landing={});
     QString takeMotionStats();

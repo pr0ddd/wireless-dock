@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QSet>
 #include <QCursor>
+#include <QTimer>
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
@@ -96,7 +97,10 @@ struct FocusPanel::Impl {
     PointerCapture capture;
     bool opened=false,hidden=false,relative=false,usedCapture=false;
     bool restoreCoalescing=false;
-    int events=0;
+    int events=0,drifts=0;
+    bool parked=false,hoverPosted=false,hoverReceived=false;
+    QTimer settle;
+    CGDirectDisplayID display=0;
     QPoint anchor;
     desk::InitialMotion firstMotion;
     qint64 ageUs=0;
@@ -106,15 +110,20 @@ struct FocusPanel::Impl {
         if(CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess) relative=true;
         [surface.blank set];
     }
+    void refreshHidden(){
+        if(!opened || !parked) return;
+        // Dock may undo a hide even when the API reported success.
+        // Balance each successful hide within this ownership interval.
+        [surface.blank set];
+        if(hidden && CGDisplayShowCursor(display)==kCGErrorSuccess) hidden=false;
+        if(!hidden) hidden=CGDisplayHideCursor(display)==kCGErrorSuccess;
+        hold();
+    }
     void releasePointer(std::optional<QPoint> landing={}){
+        settle.stop();parked=false;
         capture.stop();
         if(activation){
             [NSNotificationCenter.defaultCenter removeObserver:activation];activation=nil;
-        }
-        if(relative){CGAssociateMouseAndMouseCursorPosition(true);relative=false;}
-        if(landing){
-            CGWarpMouseCursorPosition(CGPointMake(landing->x(),landing->y()));
-            CGAssociateMouseAndMouseCursorPosition(true);
         }
         if(previousApp && !previousApp.isTerminated && NSApp.isActive && panel.isKeyWindow){
             if(@available(macOS 14,*)){
@@ -124,16 +133,33 @@ struct FocusPanel::Impl {
         }
         previousApp=nil;
         [panel orderOut:nil];
-        if(hidden){CGDisplayShowCursor(CGMainDisplayID());hidden=false;}
+        if(relative){CGAssociateMouseAndMouseCursorPosition(true);relative=false;}
+        if(landing){
+            CGWarpMouseCursorPosition(CGPointMake(landing->x(),landing->y()));
+            CGAssociateMouseAndMouseCursorPosition(true);
+        }
+        if(hidden){CGDisplayShowCursor(display);hidden=false;}
         if(restoreCoalescing){NSEvent.mouseCoalescingEnabled=YES;restoreCoalescing=false;}
     }
     void forward(QPointF delta,bool drag,double timestamp){
         if(!opened || !owner.motion) return;
         ++events;
         ageUs=qMax<qint64>(0,qRound64((NSProcessInfo.processInfo.systemUptime-timestamp)*1e6));
-        owner.motion(firstMotion.take(delta),drag);
+        const auto step=firstMotion.take(delta);
+        if(parked && capture.active()){
+            const auto displacement=anchor-QCursor::pos();
+            if(displacement.manhattanLength()>2){
+                ++drifts;
+                firstMotion.arm(displacement);
+                CGWarpMouseCursorPosition(CGPointMake(anchor.x(),anchor.y()));
+                refreshHidden();
+            }
+        }
+        owner.motion(step,drag);
     }
     explicit Impl(FocusPanel& p):owner(p){
+        settle.setSingleShot(true);
+        QObject::connect(&settle,&QTimer::timeout,&settle,[this]{refreshHidden();});
         capture.move=[this](QPointF delta,bool drag,double stamp){forward(delta,drag,stamp);};
         capture.cancel=[this]{if(opened && owner.leave) owner.leave();};
         panel=[[WDControlPanel alloc] initWithContentRect:NSMakeRect(0,0,400,200)
@@ -144,8 +170,10 @@ struct FocusPanel::Impl {
         panel.floatingPanel=YES;
         panel.becomesKeyOnlyIfNeeded=NO;
         panel.acceptsMouseMovedEvents=YES;
-        panel.level=NSStatusWindowLevel;
-        panel.collectionBehavior=NSWindowCollectionBehaviorMoveToActiveSpace|
+        panel.ignoresMouseEvents=NO;
+        panel.level=NSPopUpMenuWindowLevel;
+        panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|
+                                 NSWindowCollectionBehaviorStationary|
                                  NSWindowCollectionBehaviorFullScreenAuxiliary|
                                  NSWindowCollectionBehaviorIgnoresCycle;
         panel.opaque=NO;panel.hasShadow=NO;
@@ -173,6 +201,11 @@ struct FocusPanel::Impl {
         switch(e.type){
         case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:case NSEventTypeOtherMouseDragged:
+            if(PointerCapture::localMove(e.CGEvent)){
+                hoverReceived=true;
+                [surface.blank set];
+                return true;
+            }
             if(!capture.active()) forward({e.deltaX,e.deltaY},e.type!=NSEventTypeMouseMoved,e.timestamp);
             return true;
         case NSEventTypeLeftMouseDown:case NSEventTypeLeftMouseUp:
@@ -273,10 +306,13 @@ bool FocusPanel::show(QRect where,QString role){
         if(@available(macOS 14,*)) [NSApp activate];
         else [NSApp activateIgnoringOtherApps:YES];
     }
-    d->hidden=CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
+    d->display=[d->panel.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    if(!d->display) d->display=CGMainDisplayID();
+    d->hidden=CGDisplayHideCursor(d->display)==kCGErrorSuccess;
     d->restoreCoalescing=NSEvent.isMouseCoalescingEnabled;
     if(d->restoreCoalescing) NSEvent.mouseCoalescingEnabled=NO;
-    d->events=0;d->ageUs=0;
+    d->events=d->drifts=0;d->ageUs=0;
+    d->hoverPosted=d->hoverReceived=false;
     d->hold();
     d->usedCapture=d->capture.start();
     if(!d->hidden || !d->relative){
@@ -284,13 +320,20 @@ bool FocusPanel::show(QRect where,QString role){
         hide(start);
         return false;
     }
-    // One move while already detached, never recenter during travel.
-    d->firstMotion.relocation=d->anchor-QCursor::pos();
-    if(CGWarpMouseCursorPosition(CGPointMake(d->anchor.x(),d->anchor.y()))!=kCGErrorSuccess){
-        hide(start);
-        return false;
-    }
+    d->firstMotion={};
     d->opened=true;
+    return true;
+}
+bool FocusPanel::park(){
+    if(!d->opened) return false;
+    // The local application underneath the panel must never receive this
+    // move. Only post once the panel is in place and the cursor is blank.
+    [d->surface.blank set];
+    d->firstMotion.arm(d->anchor-QCursor::pos());
+    if(CGWarpMouseCursorPosition(CGPointMake(d->anchor.x(),d->anchor.y()))!=kCGErrorSuccess) return false;
+    d->parked=true;
+    d->hoverPosted=d->capture.endHover(d->anchor);
+    d->settle.start(32);
     return true;
 }
 void FocusPanel::rename(QString role){
@@ -304,8 +347,9 @@ void FocusPanel::hide(std::optional<QPoint> landing){
 }
 QString FocusPanel::takeMotionStats(){
     const bool held=!d->opened || (QCursor::pos()-d->anchor).manhattanLength()<=2;
-    return QString("events=%1 exclusive=%2 held=%3 foreground=%4")
-        .arg(std::exchange(d->events,0)).arg(d->usedCapture).arg(held).arg(NSApp.isActive);
+    return QString("events=%1 exclusive=%2 held=%3 foreground=%4 hover=%5/%6 repins=%7")
+        .arg(std::exchange(d->events,0)).arg(d->usedCapture).arg(held).arg(NSApp.isActive)
+        .arg(d->hoverPosted).arg(d->hoverReceived).arg(std::exchange(d->drifts,0));
 }
 qint64 FocusPanel::eventAgeUs() const {return d->ageUs;}
 bool FocusPanel::hidden() const {return d->hidden;}

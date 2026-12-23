@@ -379,15 +379,21 @@ void Stream::request_idr() {
     });
 }
 
-void Stream::show_cursor(bool visible) {
-    // All configuration writes share the stream lifecycle queue.
+bool Stream::show_cursor(bool visible) {
+    // Serialize updates on the lifecycle worker. Never move a physical
+    // cursor onto a stream whose hide request is still in flight.
     auto p = impl_->current();
-    if (!p || p->stopped || !p->cfg.cursor || !impl_->configuration || !impl_->stream) return;
-    if (impl_->configuration.showsCursor == visible) return;
+    if (!p || p->stopped || !impl_->configuration || !impl_->stream) return false;
+    if (!p->cfg.cursor) return true;
+    auto done = dispatch_semaphore_create(0);
+    __block bool applied = false;
     impl_->configuration.showsCursor = visible;
     [impl_->stream updateConfiguration:impl_->configuration completionHandler:^(NSError* error) {
         if (error) NSLog(@"Wireless Dock cursor configuration failed (%ld)", (long)error.code);
+        applied = !error;
+        dispatch_semaphore_signal(done);
     }];
+    return detail::wait_for(done, 1) && applied && !p->stopped;
 }
 
 bool Stream::set_bitrate(uint32_t bps) {

@@ -73,6 +73,12 @@ struct Tile {
     QRect logical, actual;
     bool native=false, input=false;
 };
+// A transition only changes cursor composition on the originating stream.
+inline int originStream(const QVector<Tile>& tiles,int origin){
+    if(origin<0 || origin>=tiles.size()) return -1;
+    const auto& t=tiles[origin];
+    return t.native || t.role=="macbook" || !t.actual.isValid() ? -1 : origin;
+}
 // SendInput's absolute mouse coordinates address the full Windows desktop.
 // Aim at the middle of the target pixel, including on negative-origin screens.
 inline int normalized(int pixel,int origin,int extent){
@@ -162,19 +168,20 @@ inline QPoint holdPoint(QRect r,QPoint start){
     const int dx=std::min(224,r.width()/3),dy=std::min(224,r.height()/3);
     return clampPoint(r.adjusted(dx,dy,-dx,-dy),start);
 }
-// Some mouse sources fold the initial relocation into their first delta.
-// Compare only that sample with the known displacement. No speed filter
-// is applied to subsequent trackpad input.
-struct InitialMotion {
-    QPointF relocation;
+// The WindowServer may have queued ordinary events before the movement
+// containing our relocation. Remove one matching displacement at most.
+class InitialMotion {
+    QPointF offset;
+    int remaining=0;
+public:
+    void arm(QPointF d){offset=d;remaining=d.manhattanLength()>=64 ? 4 : 0;}
     QPointF take(QPointF d){
-        const auto shift=relocation;
-        relocation={};
-        const auto difference=d-shift;
-        if(shift.manhattanLength()>=64 &&
-           QPointF::dotProduct(difference,difference)*9<QPointF::dotProduct(shift,shift))
-            return difference;
-        return d;
+        if(!remaining) return d;
+        --remaining;
+        const auto difference=d-offset;
+        if(QPointF::dotProduct(difference,difference)*9>=QPointF::dotProduct(offset,offset)) return d;
+        remaining=0;
+        return difference;
     }
 };
 // A laptop shortcut joins two edges even though they don't touch in the

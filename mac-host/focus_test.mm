@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #import <AppKit/AppKit.h>
 #include "focus_panel.hpp"
+#include "pointer_capture.hpp"
 #include <QGuiApplication>
 #include <QCursor>
 #include <QTimer>
@@ -23,7 +24,7 @@ int main(int argc,char** argv){
             panel.leave=[&]{panel.hide(start);app.exit(5);};
             QTimer::singleShot(100,&app,[&]{
                 std::fprintf(stderr,"before active=%d\n",NSApp.isActive);
-                if(!panel.show(screen->geometry(),"Test")){
+                if(!panel.show(screen->geometry(),"Test") || !panel.park()){
                     std::fprintf(stderr,"Panel failed to start\n");
                     return app.exit(6);
                 }
@@ -41,6 +42,14 @@ int main(int argc,char** argv){
             return app.exec();
         }
         [NSApplication sharedApplication];
+        auto local=wd::PointerCapture::newLocalMove({123,456});
+        if(!local || !wd::PointerCapture::localMove(local) ||
+           CGEventGetDoubleValueField(local,kCGMouseEventDeltaX)!=0 ||
+           CGEventGetDoubleValueField(local,kCGMouseEventDeltaY)!=0) return 8;
+        CFRelease(local);
+        auto ordinary=CGEventCreateMouseEvent(nullptr,kCGEventMouseMoved,CGPointMake(123,456),kCGMouseButtonLeft);
+        if(!ordinary || wd::PointerCapture::localMove(ordinary)) return 9;
+        CFRelease(ordinary);
         // Inspect the production panel without taking mouse or keyboard focus.
         wd::FocusPanel panel;
         if(panel.activating() || panel.hidden() || panel.relative() || panel.key()){

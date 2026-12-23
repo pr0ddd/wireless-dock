@@ -141,10 +141,16 @@ entry, the host integrates motion and withholds clicks and keys. A late
 acknowledgment cannot complete a different turn. An [AppKit control
 panel](mac-host/focus_panel.mm) takes both main and key focus before
 activation, leaving preferences in the background. The Mac hides the
-local pointer and disables cursor capture on its video streams.
+local pointer and detaches it from the trackpad. The control panel stays
+on the originating display. For entry from the laptop, no capture stream
+changes. For a streamed origin, the capture worker waits for ScreenCaptureKit
+to confirm cursor exclusion on that stream before the handoff. A failed
+update releases control locally.
 
-The host detaches the pointer from the mouse and positions it once
-inside the panel, clear of the Dock. With Accessibility enabled the
+A single tagged local motion over the control panel clears Dock hover.
+The host filters this event out of the outbound motion path. See
+[the implementation comparison and test plan](docs/cursor-handoff.md).
+With Accessibility enabled the
 [motion filter](mac-host/pointer_capture.hpp) consumes motion and drag
 events during Windows control. Without the filter the panel forwards
 relative events directly. Both paths retain fractional motion. Only

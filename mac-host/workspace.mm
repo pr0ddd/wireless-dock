@@ -31,6 +31,8 @@ struct Workspace::Impl : QObject {
     QTimer poll,keep;
     QElapsedTimer wait;
     Pointer pointer;
+    int holding=-1;
+    bool awaitingStream=false;
     int motionCount=0,early=0;
     qint64 lastMotion=0,gap=0;
     bool pendingMotion=false;
@@ -51,7 +53,7 @@ struct Workspace::Impl : QObject {
             if(pointer.local() || pointer.returning()) return;
             hadKey|=focus.key();
             if((hadKey && !focus.key()) || wait.elapsed()>2000) return leave();
-            send({{"op","keep"}});
+            if(!awaitingStream) send({{"op","keep"}});
         });
         focus.leave=[this]{leave();};
         focus.input=[this](auto m){if(pointer.ready()) send(m);};
@@ -60,6 +62,15 @@ struct Workspace::Impl : QObject {
         exchange.notify=[this](QString s){shelf.message(s,QGuiApplication::primaryScreen()->geometry());};
         connect(&host,&Host::workspaceChanged,this,[this](auto list){configure(std::move(list));});
         connect(&host,&Host::deskMessage,this,[this](const QJsonObject& m){receive(m);});
+        connect(&host,&Host::streamCursorHidden,this,[this](qint64 turn,bool applied){
+            if(turn!=pointer.turn || !awaitingStream || pointer.local() || pointer.returning()) return;
+            if(!applied || !focus.park()){
+                panel.setStatus("Could not hide the stream cursor");
+                return leave({},false);
+            }
+            awaitingStream=false;
+            beginControl(true);
+        });
         connect(&panel,&ui::Panel::windowsRequested,this,[this](const QString& role){manual(role);});
         connect(&panel,&ui::Panel::clipboardRequested,this,[this](bool toWindows){
             if(!enabled) return;
@@ -197,7 +208,8 @@ struct Workspace::Impl : QObject {
         focus.hide(target);
         const bool reached=(QCursor::pos()-target).manhattanLength()<=2;
         landingStatus=QString("Return aligned=%1 acknowledged=%2").arg(reached).arg(acknowledged);
-        host.showStreamCursor(true);
+        if(holding>=0) host.setStreamCursor(holding,true,turn);
+        holding=-1;
     }
     void leave(std::optional<QPoint> landing={},bool copy=true){
         if(pointer.local()) return;
@@ -206,7 +218,8 @@ struct Workspace::Impl : QObject {
         if(rescue){UnregisterEventHotKey(rescue);rescue=nullptr;}
         const auto turn=pointer.turn;
         pointer.requestReturn(landing.value_or(back));
-        const bool sent=host.sendDesk({{"op","leave"},{"turn",turn},{"copy",copy}});
+        const bool sent=!awaitingStream && host.sendDesk({{"op","leave"},{"turn",turn},{"copy",copy}});
+        awaitingStream=false;
         // Complete normal crossings only after Windows has parked its
         // pointer. Always release locally on an emergency or a lost peer.
         if(!landing || !sent) return finishReturn(turn);
@@ -221,7 +234,7 @@ struct Workspace::Impl : QObject {
         send({{"op","move"},{"sentUs",sent},{"ageUs",focus.eventAgeUs()}});
     }
     void send(QJsonObject m){
-        if(pointer.local() || pointer.returning()) return;
+        if(pointer.local() || pointer.returning() || awaitingStream) return;
         const auto& t=tiles[pointer.display];
         auto r=t.logical;
         m["role"]=t.role;
@@ -249,9 +262,9 @@ struct Workspace::Impl : QObject {
             const auto r=tiles[origin].actual;
             back=clampPoint(r.adjusted(12,12,-12,-12),returnPoint);
             shelf.hide();
-            host.showStreamCursor(false);
+            holding=originStream(tiles,origin);
             if(!focus.show(r,t.role)){
-                host.showStreamCursor(true);previous=-1;
+                holding=-1;previous=-1;
                 return;
             }
             RegisterEventHotKey(kVK_Escape,controlKey|optionKey,{signature,10},GetApplicationEventTarget(),0,&rescue);
@@ -261,6 +274,16 @@ struct Workspace::Impl : QObject {
         pointer.enter(origin,target,clampPoint(t.logical,pos));
         pendingMotion=false;focus.rename(t.role);
         wait.restart();keep.start(400);
+        if(first && holding>=0){
+            awaitingStream=true;
+            host.setStreamCursor(holding,false,pointer.turn);
+            return;
+        }
+        if(first && !focus.park()) return leave({},false);
+        beginControl(first);
+    }
+    void beginControl(bool first){
+        pendingMotion=false;
         send({{"op","enter"}});
         if(first && !pointer.local()) exchange.pushClipboard();
     }
@@ -347,7 +370,9 @@ QString Workspace::motionStatus(){
     return stats.trimmed();
 }
 QString Workspace::focusStatus() const {
-    return QString("Windows focus acknowledged · key=%1 hidden=%2 relative=%3 exclusive=%4")
-        .arg(d->focus.key()).arg(d->focus.hidden()).arg(d->focus.relative()).arg(d->focus.exclusive());
+    const auto at=d->at(QCursor::pos());
+    const bool parked=at>=0 && at==d->pointer.origin;
+    return QString("Windows focus acknowledged · key=%1 hidden=%2 relative=%3 exclusive=%4 onOrigin=%5")
+        .arg(d->focus.key()).arg(d->focus.hidden()).arg(d->focus.relative()).arg(d->focus.exclusive()).arg(parked);
 }
 }

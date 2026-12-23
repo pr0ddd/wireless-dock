@@ -51,7 +51,7 @@ public:
     bool start(const Config&, Callbacks, std::string& error);
     void stop();
     void request_idr();
-    void show_cursor(bool visible);
+    bool show_cursor(bool visible);
     bool set_bitrate(uint32_t bps);
     Stats stats() const;
 private:

@@ -4,6 +4,7 @@
 #include <QPointF>
 #include <functional>
 #include <utility>
+#include <unistd.h>
 
 namespace wd {
 // Main run loop only. Install for the duration of a Windows handoff. The
@@ -11,6 +12,7 @@ namespace wd {
 class PointerCapture final {
     CFMachPortRef port=nullptr;
     CFRunLoopSourceRef source=nullptr;
+    static constexpr int64_t localMoveTag=0x57444C4F43414C;
     static CGEventRef receive(CGEventTapProxy,CGEventType type,CGEventRef event,void* context){
         auto& self=*static_cast<PointerCapture*>(context);
         if(!self.port) return event;
@@ -19,7 +21,7 @@ class PointerCapture final {
             if(self.cancel) self.cancel();
             return event;
         }
-        if(!event || !self.move) return event;
+        if(!event || !self.move || localMove(event)) return event;
         const auto dx=CGEventGetDoubleValueField(event,kCGMouseEventDeltaX);
         const auto dy=CGEventGetDoubleValueField(event,kCGMouseEventDeltaY);
         self.move({dx,dy},type!=kCGEventMouseMoved,CGEventGetTimestamp(event)*1e-9);
@@ -35,6 +37,35 @@ public:
     PointerCapture& operator=(const PointerCapture&)=delete;
     ~PointerCapture(){stop();}
     bool active() const {return port!=nullptr;}
+    static bool localMove(CGEventRef event){
+        return event && CGEventGetType(event)==kCGEventMouseMoved &&
+               CGEventGetIntegerValueField(event,kCGEventSourceUserData)==localMoveTag &&
+               CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID)==getpid();
+    }
+    // A warp alone leaves Dock hover active. Notify WindowServer once,
+    // over the panel that owns the pointer. No click or remote motion.
+    static CGEventRef newLocalMove(QPoint point){
+        auto source=CGEventSourceCreate(kCGEventSourceStatePrivate);
+        if(!source) return nullptr;
+        CGEventSourceSetLocalEventsSuppressionInterval(source,0);
+        auto event=CGEventCreateMouseEvent(source,kCGEventMouseMoved,
+                                          CGPointMake(point.x(),point.y()),kCGMouseButtonLeft);
+        CFRelease(source);
+        if(event){
+            CGEventSetIntegerValueField(event,kCGEventSourceUserData,localMoveTag);
+            CGEventSetDoubleValueField(event,kCGMouseEventDeltaX,0);
+            CGEventSetDoubleValueField(event,kCGMouseEventDeltaY,0);
+        }
+        return event;
+    }
+    bool endHover(QPoint point) const {
+        if(!active()) return false;
+        auto event=newLocalMove(point);
+        if(!event) return false;
+        CGEventPost(kCGSessionEventTap,event);
+        CFRelease(event);
+        return true;
+    }
     bool start(){
         stop();
         if(!AXIsProcessTrusted()) return false;
