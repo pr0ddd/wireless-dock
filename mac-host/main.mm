@@ -236,10 +236,10 @@ int main(int argc,char** argv){
             showOnce();
         });
         QObject::connect(&dashboard,&MacPanel::accepted,&menu,[&]{trace("PC confirmed settings command");});
-        QObject::connect(&host,&Host::deskMessage,&menu,[trace](const QJsonObject& m){
+        QObject::connect(&host,&Host::deskMessage,&menu,[trace,&workspace](const QJsonObject& m){
             if(m["op"]=="available")
                 trace(QString("Workspace input=%1 sharing=%2").arg(m["input"].toBool()).arg(m["sharing"].toBool()));
-            else if(m["op"]=="entered") trace("Windows focus acknowledged");
+            else if(m["op"]=="entered") trace(workspace.focusStatus());
         });
         // Optional initial layout provisioning uses the normal validated panel
         // path, so reconnects and app restarts never replay an edit.

@@ -72,6 +72,20 @@ int main(int argc,char** argv){
     CHECK(cross(tiles,3,{1715,1790},{1,0},true).index==2);
     CHECK(cross(tiles,3,{1715,1790},{1,0},false).index<0);
     CHECK(cross(tiles,3,{500,1080},{0,-1},true).index==1);
+    for(const int start:{0,-1920,-3840}){
+        for(int x=start;x<start+5760;++x){
+            int unit=normalized(x,start,5760);
+            CHECK(unit>=0 && unit<=65535 && start+unit*5760/65536==x);
+        }
+        CHECK(normalized(start-1,start,5760)==-1 && normalized(start+5760,start,5760)==-1);
+    }
+    CHECK(normalized(0,0,0)==-1);
+    Travel travel;
+    travel.reset({756,491});
+    CHECK(travel.sample({756,491}).isNull());
+    CHECK(travel.sample({618,480})==QPoint(-138,-11));
+    travel.reset({756,491});
+    CHECK(travel.sample({756,460})==QPoint(0,-31));
     for(QString s:{"..","a/b","a\\b","foo:bar","COM1.dat","NUL"," .","bad.","",".hidden"})
         CHECK(!Exchange::validName(s));
     QTemporaryDir root;

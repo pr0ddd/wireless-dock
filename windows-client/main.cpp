@@ -249,6 +249,13 @@ int main(int argc,char** argv){
             if(f.open(QIODevice::WriteOnly | (f.size()>524288 ? QIODevice::Truncate : QIODevice::Append)))
                 f.write(QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toUtf8()+" "+message.toUtf8()+"\n");
         };
+#ifdef Q_OS_WIN
+        receiver.diagnostics=[root](QString message){
+            QFile f(root+"/client.log");
+            if(f.open(QIODevice::WriteOnly | (f.size()>524288 ? QIODevice::Truncate : QIODevice::Append)))
+                f.write(QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toUtf8()+" "+message.toUtf8()+"\n");
+        };
+#endif
         auto report=[&](QString message){
             trace(message);
             panel.setStatus(message);

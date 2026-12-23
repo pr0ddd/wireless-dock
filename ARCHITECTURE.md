@@ -128,13 +128,20 @@ in a connected row. The logical map still drives edge transitions. The
 client verifies explicit workspace support and matching role and source
 fields before enabling interaction. Use matching host and client builds.
 
-The [focus window](mac-host/workspace.mm) accepts local keyboard events
-only while the user is controlling a Windows display. An ordinary Qt
-window receives the events. The only system-wide key registrations are
-the enabled workspace shortcuts. The Windows [receiver](windows-client/workspace_receiver.hpp)
-checks the previously paired identity's local grant, live session, target
-and active console. It maps the pointer into the native monitor rectangle
-and releases pressed keys and buttons on exit, timeout or disconnect.
+A [nonactivating AppKit panel](mac-host/focus_panel.mm) receives local
+keyboard events only while the user is controlling a Windows display.
+Edge entry does not activate the settings application. The host hides
+the local cursor, disables cursor capture on active video streams and
+requests relative movement. If macOS keeps the cursor associated, the
+host samples its movement within the panel and recenters it. Return,
+focus loss and disconnect restore the cursor. The emergency return
+shortcut is registered for the duration of Windows control.
+The Windows [receiver](windows-client/workspace_receiver.hpp) checks the
+paired identity's local grant, live session, target and active console.
+Absolute SendInput motion addresses the center of the intended pixel
+on the entire Windows virtual desktop. Windows draws its native cursor
+and supplies the hit target for mouse buttons. The receiver releases
+pressed keys and buttons on exit, timeout or disconnect.
 A focus heartbeat is independent of the session ping. The Windows tray can
 revoke control and sharing independently.
 

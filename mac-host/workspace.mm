@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "workspace.hpp"
+#include "focus_panel.hpp"
 #include "host.hpp"
 #include "exchange.hpp"
 #include "wd_ui.hpp"
 #include <QApplication>
 #include <QCursor>
-#include <QKeyEvent>
-#include <QMouseEvent>
 #include <QMenu>
-#include <QPainter>
 #include <QScreen>
-#include <QWheelEvent>
-#include <QNativeGestureEvent>
 #include <QElapsedTimer>
 #include <QDebug>
 #include <optional>
@@ -22,125 +18,6 @@ namespace wd {
 using namespace desk;
 namespace {
 constexpr UInt32 signature=0x57444b56;
-int winKey(QKeyEvent* event,const QVariantMap& options){
-    const int key=event->key();
-    auto modifier=[&](const QString& name){
-        constexpr int codes[]={0x11,0x12,0x5b};
-        return codes[std::clamp(options[name].toInt(),0,2)];
-    };
-    // Qt's macOS mapping exposes Command as Control and Control as Meta.
-    if(key==Qt::Key_Control) return modifier("cmd");
-    if(key==Qt::Key_Meta) return modifier("ctrl");
-    if(key==Qt::Key_Alt || key==Qt::Key_AltGr) return modifier("option");
-    if(key==Qt::Key_Shift) return 0x10;
-    if(key>=Qt::Key_F1 && key<=Qt::Key_F20) return 0x70+key-Qt::Key_F1;
-    // ANSI positions let Windows apply its own active keyboard layout.
-    static constexpr int positions[]={
-        'A','S','D','F','H','G','Z','X','C','V',0xe2,'B','Q','W','E','R',
-        'Y','T','1','2','3','4','6','5',0xbb,'9','7',0xbd,'8','0',0xdd,'O',
-        'U',0xdb,'I','P',0x0d,'L','J',0xde,'K',0xba,0xdc,0xbc,0xbf,'N','M',0xbe,
-        9,32,0xc0,8,0,27
-    };
-    const unsigned code=event->nativeVirtualKey();
-    if(code<std::size(positions)) return positions[code];
-    if(key>=Qt::Key_0 && key<=Qt::Key_9) return key;
-    switch(key){
-    case Qt::Key_Enter:case Qt::Key_Return:return 13;
-    case Qt::Key_Home:return 36;case Qt::Key_End:return 35;
-    case Qt::Key_PageUp:return 33;case Qt::Key_PageDown:return 34;
-    case Qt::Key_Left:return 37;case Qt::Key_Up:return 38;
-    case Qt::Key_Right:return 39;case Qt::Key_Down:return 40;
-    case Qt::Key_Insert:return 45;case Qt::Key_Delete:return 46;
-    case Qt::Key_Asterisk:return 106;case Qt::Key_Plus:return 107;
-    case Qt::Key_Minus:return 109;case Qt::Key_Period:return 110;
-    case Qt::Key_Slash:return 111;
-    default:return 0;
-    }
-}
-// This is an ordinary focused window. It does not subscribe to global
-// keyboard events, install a background key filter or record typed data.
-class Focus : public QWidget {
-public:
-    std::function<void()> leave;
-    std::function<void(QPoint,bool)> motion;
-    std::function<void(QJsonObject)> input;
-    QVariantMap options;
-    QString role;
-    QHash<unsigned,int> pressed;
-    QElapsedTimer escape;
-    QPointF residual;
-    Focus():QWidget(nullptr,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint){
-        setAttribute(Qt::WA_TranslucentBackground);
-        setMouseTracking(true);setCursor(Qt::BlankCursor);setFocusPolicy(Qt::StrongFocus);
-        setWindowTitle("Wireless Dock · Windows control");
-    }
-    void closeEvent(QCloseEvent* e) override {e->ignore();leave();}
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);p.fillRect(rect(),QColor(6,23,37,5));p.setRenderHint(QPainter::Antialiasing);
-        QRect badge((width()-364)/2,44,364,42);
-        p.setBrush(QColor("#102735"));p.setPen(QColor("#76dfff"));p.drawRoundedRect(badge,12,12);
-        p.drawText(badge,Qt::AlignCenter,"Windows · "+role+"     ⌃⌥ Esc  ·  Return to Mac");
-    }
-    void mouseMoveEvent(QMouseEvent* e) override {
-        const auto local=e->position();
-        const auto center=rect().center();
-        const auto ns=NSApp.currentEvent;
-        if(!ns) return;
-        const auto type=ns.type;
-        if(type!=NSEventTypeMouseMoved && type!=NSEventTypeLeftMouseDragged &&
-           type!=NSEventTypeRightMouseDragged && type!=NSEventTypeOtherMouseDragged) return;
-        residual+=QPointF(ns.deltaX,ns.deltaY);
-        auto delta=residual.toPoint();
-        residual-=delta;
-        if(!rect().adjusted(72,72,-72,-72).contains(local.toPoint())) QCursor::setPos(mapToGlobal(center));
-        if(!delta.isNull()) motion(delta,e->buttons()!=Qt::NoButton);
-    }
-    void mouseButton(QMouseEvent* e,bool down){
-        const auto b=e->button();
-        int n=b==Qt::LeftButton ? 0 : b==Qt::RightButton ? 1 : b==Qt::MiddleButton ? 2 :
-              b==Qt::BackButton ? 3 : b==Qt::ForwardButton ? 4 : -1;
-        if(n>=0) input({{"op","button"},{"button",n},{"down",down}});
-    }
-    void mousePressEvent(QMouseEvent* e) override {mouseButton(e,true);}
-    void mouseDoubleClickEvent(QMouseEvent* e) override {mouseButton(e,true);}
-    void mouseReleaseEvent(QMouseEvent* e) override {mouseButton(e,false);}
-    void wheelEvent(QWheelEvent* e) override {
-        auto d=e->angleDelta();
-        if(d.isNull()) d=e->pixelDelta()*3;
-        if(options["scroll"].toBool()) d=-d;
-        input({{"op","wheel"},{"vertical",d.y()},{"horizontal",-d.x()}});
-    }
-    bool event(QEvent* e) override {
-        if(e->type()==QEvent::WindowDeactivate && isVisible()) leave();
-        if(e->type()==QEvent::ShortcutOverride){e->accept();return true;}
-        if(e->type()==QEvent::NativeGesture){
-            const auto g=static_cast<QNativeGestureEvent*>(e);
-            if(g->gestureType()==Qt::ZoomNativeGesture && !pressed.values().contains(0x11)){
-                input({{"op","key"},{"vk",0x11},{"down",true}});
-                input({{"op","wheel"},{"vertical",qRound(g->value()*1200)}});
-                input({{"op","key"},{"vk",0x11},{"down",false}});
-                return true;
-            }
-        }
-        if(e->type()!=QEvent::KeyPress && e->type()!=QEvent::KeyRelease) return QWidget::event(e);
-        auto k=static_cast<QKeyEvent*>(e);
-        const bool down=e->type()==QEvent::KeyPress;
-        if(down && k->key()==Qt::Key_Escape && !k->isAutoRepeat()){
-            const auto combo=Qt::MetaModifier|Qt::AltModifier;
-            if((k->modifiers()&combo)==combo || (escape.isValid() && escape.elapsed()<400)){
-                leave();return true;
-            }
-            escape.start();
-        }
-        if(!down && k->isAutoRepeat()) return true;
-        const auto id=k->nativeVirtualKey();
-        const int vk=down ? winKey(k,options) : pressed.take(id);
-        if(!vk) return true;
-        if(down) pressed.insert(id,vk);
-        if(down || !pressed.values().contains(vk)) input({{"op","key"},{"vk",vk},{"down",down}});
-        return true;
-    }
-};
 }
 struct Workspace::Impl : QObject {
     Host& host;
@@ -148,24 +25,26 @@ struct Workspace::Impl : QObject {
     QMenu* menu;
     Exchange exchange;
     DropShelf shelf;
-    Focus focus;
+    FocusPanel focus;
     QVector<Tile> tiles;
     QTimer poll,keep;
     QElapsedTimer wait,sinceWarp;
     QPoint last,cursor,back;
     int previous=-1,active=-1,originIndex=-1;
     bool enabled=false,ready=false,jumps=true;
-    pid_t priorApp=0;
+    bool hadKey=false;
     QList<EventHotKeyRef> keys;
     QHash<int,QString> shortcuts;
     EventHandlerRef handler=nullptr;
+    EventHotKeyRef rescue=nullptr;
     Impl(Host& h,ui::Panel& p,QMenu& parent):host(h),panel(p),menu(parent.addMenu("Workspaces")),
         exchange([this](auto m){return host.sendDesk(m);}),shelf(exchange,"Windows"){
         poll.setTimerType(Qt::PreciseTimer);
         connect(&poll,&QTimer::timeout,this,[this]{tick();});
         connect(&keep,&QTimer::timeout,this,[this]{
             if(active<0) return;
-            if(!focus.isActiveWindow() || wait.elapsed()>2000) return leave();
+            hadKey|=focus.key();
+            if((hadKey && !focus.key()) || wait.elapsed()>2000) return leave();
             send({{"op","keep"}});
         });
         focus.leave=[this]{leave();};
@@ -257,6 +136,7 @@ struct Workspace::Impl : QObject {
         }
     }
     void select(int n){
+        if(n==10){leave();return;}
         if(!shortcuts.contains(n)) return;
         if(n) return apply(shortcuts[n]);
         if(active>=0) return toggle(tiles[active].role);
@@ -300,14 +180,11 @@ struct Workspace::Impl : QObject {
     void leave(std::optional<QPoint> landing={},bool copy=true){
         if(active<0) return;
         active=-1;ready=false;keep.stop();
+        if(rescue){UnregisterEventHotKey(rescue);rescue=nullptr;}
         host.sendDesk({{"op","leave"},{"copy",copy}});
-        focus.hide();focus.pressed.clear();focus.residual={};focus.escape.invalidate();
+        focus.hide();
+        host.showStreamCursor(true);
         warp(landing.value_or(back));
-        if(priorApp && priorApp!=getpid() && NSApp.active){
-            auto app=[NSRunningApplication runningApplicationWithProcessIdentifier:priorApp];
-            [app activateWithOptions:0];
-        }
-        priorApp=0;
     }
     void send(QJsonObject m){
         if(active<0) return;
@@ -334,16 +211,16 @@ struct Workspace::Impl : QObject {
         if(!enabled || !t.native || !t.input || origin<0) return;
         if(active<0){
             originIndex=origin;
-            priorApp=NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
             const auto r=tiles[origin].actual;
             back=clampPoint(r.adjusted(12,12,-12,-12),returnPoint);
-            focus.setGeometry(r);focus.show();focus.raise();
-            [NSApp activate];
-            focus.activateWindow();focus.setFocus();
-            QCursor::setPos(r.center());
+            shelf.hide();
+            host.showStreamCursor(false);
+            focus.show(r,t.role);
+            RegisterEventHotKey(kVK_Escape,controlKey|optionKey,{signature,10},GetApplicationEventTarget(),0,&rescue);
+            hadKey=focus.key();
             exchange.pushClipboard();
         }
-        active=target;cursor=pos;ready=false;focus.role=t.role;focus.update();
+        active=target;cursor=clampPoint(t.logical.adjusted(20,12,-20,-12),pos);ready=false;focus.rename(t.role);
         wait.restart();keep.start(400);
         send({{"op","enter"}});
     }
@@ -366,7 +243,7 @@ struct Workspace::Impl : QObject {
         send({{"op","move"}});
     }
     void tick(){
-        if(active>=0) return;
+        if(active>=0){focus.sample();return;}
         auto p=QCursor::pos();
         const int index=at(p);
         const bool held=CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft);
@@ -406,4 +283,8 @@ struct Workspace::Impl : QObject {
 };
 Workspace::Workspace(Host& h,ui::Panel& p,QMenu& m):d(std::make_unique<Impl>(h,p,m)){}
 Workspace::~Workspace()=default;
+QString Workspace::focusStatus() const {
+    return QString("Windows focus acknowledged · key=%1 hidden=%2 relative=%3")
+        .arg(d->focus.key()).arg(d->focus.hidden()).arg(d->focus.relative());
+}
 }

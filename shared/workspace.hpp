@@ -73,6 +73,17 @@ struct Tile {
     QRect logical, actual;
     bool native=false, input=false;
 };
+// SendInput's absolute mouse coordinates address the full Windows desktop.
+// Aim at the middle of the target pixel, including on negative-origin screens.
+inline int normalized(int pixel,int origin,int extent){
+    if(extent<=0 || extent>65536 || pixel<origin || qint64(pixel)-origin>=extent) return -1;
+    return int(((qint64(pixel)-origin)*65536+32768)/extent);
+}
+struct Travel {
+    QPoint anchor;
+    void reset(QPoint p){anchor=p;}
+    QPoint sample(QPoint p){const auto d=p-anchor;anchor=p;return d;}
+};
 struct Crossing { int index=-1; QPoint point; };
 inline QPoint clampPoint(const QRect& r,QPoint p){
     return {std::clamp(p.x(),r.left(),r.right()),std::clamp(p.y(),r.top(),r.bottom())};

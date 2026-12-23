@@ -2,6 +2,7 @@
 #pragma once
 #include <memory>
 class QMenu;
+class QString;
 namespace wd {
 class Host;
 namespace ui { class Panel; }
@@ -11,5 +12,6 @@ class Workspace {
 public:
     Workspace(Host&,ui::Panel&,QMenu&);
     ~Workspace();
+    QString focusStatus() const;
 };
 }

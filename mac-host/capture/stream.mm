@@ -238,6 +238,7 @@ struct Stream::Impl {
     mutable std::mutex guard;
     std::shared_ptr<Pipeline> pipeline;
     SCStream* stream = nil;
+    SCStreamConfiguration* configuration = nil;
     WDCaptureOutput* output = nil;
 
     std::shared_ptr<Pipeline> current() const {
@@ -287,6 +288,7 @@ struct Stream::Impl {
             settings.channelCount = 2;
             settings.excludesCurrentProcessAudio = YES;
         }
+        configuration = settings;
         output = [WDCaptureOutput new];
         output->pipe = p;
         stream = [[SCStream alloc] initWithFilter:filter configuration:settings delegate:output];
@@ -337,6 +339,7 @@ struct Stream::Impl {
         if (p->cfg.audio) dispatch_sync(p->audio_queue, ^{});
         p->encoder.finish();
         stream = nil;
+        configuration = nil;
         output = nil;
     }
 };
@@ -374,6 +377,17 @@ void Stream::request_idr() {
             p->send_latest();
         }
     });
+}
+
+void Stream::show_cursor(bool visible) {
+    // All configuration writes share the stream lifecycle queue.
+    auto p = impl_->current();
+    if (!p || p->stopped || !p->cfg.cursor || !impl_->configuration || !impl_->stream) return;
+    if (impl_->configuration.showsCursor == visible) return;
+    impl_->configuration.showsCursor = visible;
+    [impl_->stream updateConfiguration:impl_->configuration completionHandler:^(NSError* error) {
+        if (error) NSLog(@"Wireless Dock cursor configuration failed (%ld)", (long)error.code);
+    }];
 }
 
 bool Stream::set_bitrate(uint32_t bps) {

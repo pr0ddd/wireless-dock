@@ -2,6 +2,8 @@
 #pragma once
 #include "client.hpp"
 #include "exchange.hpp"
+#include "workspace.hpp"
+#include <QElapsedTimer>
 #include <wd_ui.hpp>
 #include <QApplication>
 #include <algorithm>
@@ -19,6 +21,9 @@ class Receiver final:public QObject {
     ui::Panel& panel;
     Exchange exchange;
     DropShelf shelf;
+    QElapsedTimer duration;
+    int moves=0;
+    bool nativeVisible=false;
     QHash<QString,QPointer<QScreen>> screens;
     QSet<int> held,buttons;
     QString active;
@@ -53,6 +58,10 @@ class Receiver final:public QObject {
     }
     void release(){
         watchdog.stop();
+        if(!active.isEmpty() && diagnostics)
+            diagnostics(QString("Windows control · %1 ms · %2 position changes · native cursor=%3")
+                        .arg(duration.isValid()?duration.elapsed():0).arg(moves).arg(nativeVisible));
+        moves=0;nativeVisible=false;
         for(int b:std::as_const(buttons)) button(b,false);
         for(int k:std::as_const(held)) key(k,false);
         held.clear();buttons.clear();active.clear();
@@ -103,7 +112,27 @@ class Receiver final:public QObject {
         const int x=m["x"].toInt(-1),y=m["y"].toInt(-1);
         auto r=physical(screens.value(active));
         if(x<0 || y<0 || x>65535 || y>65535 || r.isEmpty()) return false;
-        return SetCursorPos(r.x()+MulDiv(x,r.width()-1,65535),r.y()+MulDiv(y,r.height()-1,65535));
+        const int px=r.x()+MulDiv(x,r.width()-1,65535);
+        const int py=r.y()+MulDiv(y,r.height()-1,65535);
+        INPUT e{};
+        e.type=INPUT_MOUSE;
+        e.mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
+        e.mi.dx=normalized(px,GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        e.mi.dy=normalized(py,GetSystemMetrics(SM_YVIRTUALSCREEN),GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        if(e.mi.dx<0 || e.mi.dy<0) return false;
+        POINT before{},after{};
+        GetCursorPos(&before);
+        // A pointer warp leaves Windows in the CURSOR_SUPPRESSED state.
+        // Generate a genuine mouse move in the same input queue as clicks.
+        if(SendInput(1,&e,sizeof(e))!=1 || !GetCursorPos(&after)) return false;
+        if(!r.contains(after.x,after.y)) return false;
+        if(before.x!=after.x || before.y!=after.y) ++moves;
+        if(!nativeVisible) checkCursor();
+        return true;
+    }
+    void checkCursor(){
+        CURSORINFO ci{sizeof(CURSORINFO)};
+        if(GetCursorInfo(&ci) && (ci.flags&CURSOR_SHOWING) && ci.hCursor) nativeVisible=true;
     }
     void receive(const QJsonObject& m){
         const QString op=m["op"].toString();
@@ -126,6 +155,7 @@ class Receiver final:public QObject {
             if(!consoleActive()) return abortInput();
             bool first=active.isEmpty();
             release();
+            duration.restart();
             active=m["role"].toString();
             if(!screens.value(active) || !position(m)) return abortInput();
             if(first) exchange.baseline();
@@ -156,12 +186,12 @@ class Receiver final:public QObject {
             if(down) held.insert(vk);else held.remove(vk);
             return;
         }
-        if(!position(m)) return abortInput();
         if(op=="button"){
             const int b=m["button"].toInt(-1);
             if(!m["down"].isBool() || b<0 || b>4) return abortInput();
             const bool down=m["down"].toBool();
             if(down==buttons.contains(b)) return;
+            if(down && !position(m)) return abortInput();
             if(!button(b,down)) return abortInput();
             if(down) buttons.insert(b);else buttons.remove(b);
         }else if(op=="wheel"){
@@ -172,6 +202,7 @@ class Receiver final:public QObject {
         }else abortInput();
     }
 public:
+    std::function<void(QString)> diagnostics;
     Receiver(Client& c,ui::Panel& p):client(c),panel(p),exchange([this](auto m){return client.sendDesk(m);}),shelf(exchange,"Mac"){
         exchange.clipboardRevision=[]{return quint64(GetClipboardSequenceNumber());};
         watchdog.setSingleShot(true);
@@ -181,6 +212,12 @@ public:
         connect(&drag,&QTimer::timeout,this,[this]{
             if(!consoleActive()){
                 abortInput();clear();return;
+            }
+            if(!active.isEmpty()){
+                auto* screen=screens.value(active).data();
+                const auto r=physical(screen);
+                if(r.isEmpty()) return abortInput();
+                if(!nativeVisible) checkCursor();
             }
             if(!exchange.available()) return;
             shelf.updateDrag((GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0,currentScreen());
