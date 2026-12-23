@@ -136,29 +136,28 @@ preserves the way back to the laptop even if a streamed desktop normally
 shares that edge. Adjacent displays retain the distance travelled past
 their shared edge.
 
-Each handoff uses a new turn number. While waiting for Windows to confirm
-entry, the host integrates motion and withholds clicks and keys. A late
-acknowledgment cannot complete a different turn. An [AppKit control
-panel](mac-host/focus_panel.mm) takes both main and key focus before
-activation, leaving preferences in the background. The Mac hides the
-local pointer and detaches it from the trackpad. The panel stays
-on the originating display. For entry from the laptop, no capture stream
-changes. For a streamed origin, the capture worker waits for ScreenCaptureKit
-to confirm cursor exclusion on that stream before the handoff. A failed
-update releases control locally.
+Each handoff has a turn number. Before sending the entry request, the
+host waits for the [control panel](mac-host/focus_panel.mm) to become
+the foreground key window. For a streamed origin it also waits for
+ScreenCaptureKit to exclude the cursor. Motion continues to accumulate
+during setup. The PC must acknowledge this turn before it receives any
+clicks or keystrokes.
 
-A single tagged local motion over the control panel releases hover.
-It targets the current position. It cannot request a destination on
-another edge. On the laptop, the panel covers the Dock during control.
-The host excludes the local event from outbound motion and refreshes
-the hide when the panel takes ownership. See
-[the implementation comparison and test plan](docs/cursor-handoff.md).
-With Accessibility enabled the
-[motion filter](mac-host/pointer_capture.hpp) consumes motion and drag
-events during Windows control. Without the filter the panel forwards
-relative events directly. Both paths retain fractional motion. Only
-one path feeds the pointer during a turn. On return, the host restores
-the pointer at the landing point before showing it.
+The Mac detaches the pointer from the trackpad and hides it. On the
+built-in display the host places the hidden pointer under a transparent
+guard near an edge of that same panel. A tagged local event releases the
+previous hover. WindowServer may include the relocation in one of the
+next deltas. The host subtracts it once when the measured displacement
+closely matches the known offset. The guard position never sets the logical
+return position. See the [design notes and tests](docs/cursor-handoff.md).
+
+The [motion filter](mac-host/pointer_capture.hpp) consumes motion and
+drag events during Windows control. Entry from the built-in display
+requires this filter and its Accessibility grant. A streamed display
+can also use relative panel events with the cursor excluded from video.
+Both paths retain fractional motion. Only one path feeds the pointer
+during a turn. On return the hidden cursor lands before the panel yields
+focus to the previous app.
 
 The Windows [receiver](windows-client/workspace_receiver.hpp) checks the
 paired grant, live session, target and active console. Absolute SendInput

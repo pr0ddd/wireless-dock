@@ -24,20 +24,17 @@ int main(int argc,char** argv){
             panel.leave=[&]{panel.hide(start);app.exit(5);};
             QTimer::singleShot(100,&app,[&]{
                 std::fprintf(stderr,"before active=%d\n",NSApp.isActive);
-                if(!panel.show(screen->geometry(),"Test")){
-                    std::fprintf(stderr,"Panel failed to start\n");
-                    return app.exit(6);
-                }
+                panel.show(screen->geometry(),"Test");
                 QTimer::singleShot(250,&app,[&]{
-                    const bool focused=panel.key() && panel.activating() && panel.hidden() &&
+                    const bool focused=panel.acquire() && panel.key() && panel.activating() && panel.hidden() &&
                                        panel.relative() && NSApp.isActive;
-                    const bool stationary=QCursor::pos()==start;
-                    std::fprintf(stderr,"focused=%d stationary=%d foreground=%d\n",focused,stationary,NSApp.isActive);
+                    const bool onSource=screen->geometry().contains(QCursor::pos());
+                    std::fprintf(stderr,"focused=%d onSource=%d foreground=%d\n",focused,onSource,NSApp.isActive);
                     panel.hide(start);
                     const bool released=!panel.hidden() && !panel.relative() && !panel.key() &&
                                         !panel.exclusive() && !panel.activating();
                     std::fprintf(stderr,"released=%d\n",released);
-                    app.exit(focused && stationary && released ? 0 : 7);
+                    app.exit(focused && onSource && released ? 0 : 7);
                 });
             });
             return app.exec();

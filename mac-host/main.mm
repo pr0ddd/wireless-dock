@@ -161,6 +161,16 @@ int main(int argc,char** argv){
             if (running.error() == QLockFile::LockFailedError) return 0;
             throw std::runtime_error("Cannot lock the host settings directory");
         }
+#ifdef WD_HANDOFF_CHECK
+        // Honor the same single-instance lock before touching the cursor.
+        if(app.arguments().value(1)=="--check-handoff"){
+            extern int checkHandoff(QGuiApplication&);
+            // Let AppKit finish launching before the test starts nested
+            // event loops. The live host enters through the workspace poll.
+            QTimer::singleShot(250,&app,[&app]{app.exit(checkHandoff(app));});
+            return app.exec();
+        }
+#endif
         Host host(false, identityAccount);
         QSettings prefs;
         if(app.arguments().contains("--setup-brightness")){

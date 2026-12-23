@@ -85,6 +85,25 @@ inline int normalized(int pixel,int origin,int extent){
     if(extent<=0 || extent>65536 || pixel<origin || qint64(pixel)-origin>=extent) return -1;
     return int(((qint64(pixel)-origin)*65536+32768)/extent);
 }
+// WindowServer can include a warp in the first physical delta or deliver
+// already queued samples first. Remove only the known relocation, once.
+class WarpDelta {
+    QPointF offset;
+    int pending=0;
+public:
+    void reset(QPointF shift={}){
+        offset=shift;
+        pending=shift.manhattanLength()<64 ? 0 : 4;
+    }
+    QPointF physical(QPointF d){
+        if(!pending || d.isNull()) return d;
+        --pending;
+        const auto candidate=d-offset;
+        if(9*QPointF::dotProduct(candidate,candidate)>=QPointF::dotProduct(offset,offset)) return d;
+        pending=0;
+        return candidate;
+    }
+};
 // A single owner, position and ordered exchange for each crossing.
 struct Pointer {
     enum class Phase { Local, Entering, Remote, Returning };

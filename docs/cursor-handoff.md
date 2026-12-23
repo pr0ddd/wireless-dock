@@ -23,23 +23,41 @@ alone cannot verify a handoff.
 
 ## Local implementation
 
-[Apple's warp API](https://developer.apple.com/documentation/coregraphics/cgwarpmousecursorposition%28_%3A%29)
-changes the location without generating a mouse event. After leaving the
-edge, the host sends one local move to its transparent panel. The event has
-zero movement, a marker and the host process ID. It cannot generate a Windows
-click. The control panel covers the exit point on the originating
-screen. The local hover notification reads the current pointer position
-itself. There is no destination argument. The host positions the pointer
-on return using the shared display layout and remote motion.
+[Apple documents foreground ownership](https://developer.apple.com/documentation/coregraphics/cgassociatemouseandmousecursorposition%28_%3A%29)
+as a condition of detaching the pointer. Key status on a nonactivating
+panel alone is insufficient. The control panel now participates in app
+activation. While it activates, the host accumulates motion intended for
+Windows. [Activation can be denied](https://developer.apple.com/documentation/appkit/nsapplication/activate%28%29).
+The PC receives no entry request on failure. Rapid re-entry issues a new
+activation request to cancel any pending yield to the previous app.
 
-The control surface remains on the original display. The laptop shortcut
-does not depend on any other virtual display. For a streamed origin the
-host waits for the capture configuration to suppress the cursor. This
-completion does not guarantee that the PC has displayed the next frame.
+The built-in panel uses a transparent guard on the originating screen.
+The host hides the pointer before moving it under the guard, and renews
+the hide on the first physical motion. [Warping](https://developer.apple.com/documentation/coregraphics/cgwarpmousecursorposition%28_%3A%29)
+does not generate a move event. A separate local event with zero deltas
+and a process-specific tag tells the old hover target about the move.
+It is excluded from Windows input.
+
+The regression case starts at the left edge of a 1512-point laptop.
+A known displacement of 1511 points followed by a six-point movement
+left can arrive as +1505. The host recovers −6. It examines up to four
+nonzero samples after a large relocation and compensates once, only when
+the residual length is less than one third of the known displacement.
+This bounded heuristic preserves queued small movements and ignores
+relocations shorter than 64 points. A genuine swipe very close to the
+known displacement during that short interval remains ambiguous.
+
+A streamed origin uses ScreenCaptureKit cursor exclusion instead of a
+relocation. The stream configuration acknowledgment does not guarantee
+that the PC has displayed the next frame.
 
 ## Verification
 
-Run the standard tests and the [interactive launch test](../BUILD_MACOS.md).
+Run the standard tests, the [background launch and signed handoff
+checks](../BUILD_MACOS.md#build-test-and-package). The signed check
+reuses the panel for three crossings. It compares visible controls to
+samples from the hidden pointer location. Movement replay exercises the
+panel's delta handling in isolation. It does not involve the PC.
 Check the [handoff](../ARCHITECTURE.md#pointer-handoff) from both the laptop and a
 streamed screen. Cross slowly over the Dock, then away from it. Move in
 continuous circles, drag a window, release and cross back. Check the

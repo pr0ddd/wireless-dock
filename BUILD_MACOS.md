@@ -79,6 +79,27 @@ a menu bar process in the background, briefly takes pointer focus for
 without connecting to a PC. It does not test the installed host's
 Accessibility grant or the visibility of the cursor on a physical screen.
 
+For the signed integration check, quit any running host and use a build
+with `BUILD_TESTING=ON` and existing screen recording and Accessibility
+grants. Use an open MacBook with its built-in display as primary. Keep
+the pointer still. Wait for the desktop to settle after disconnecting any
+virtual displays. The test briefly takes focus and restores the cursor.
+
+```sh
+open -ngW --stderr "$PWD/build/handoff.log" "dist/Wireless Dock Host.app" --args --check-handoff
+tail -1 build/handoff.log
+```
+
+The host runs locally before starting networking or accessing pairing
+data. It samples a gray 48 × 48 point field filtered to its own windows.
+The same panel enters and returns at three heights on the left edge.
+A local mouse movement triggers hover before each entry. The five counts
+cover the visible control, acquisition, motion replay, settled capture and
+release. Diagnostics include focus flags and point differences. Look for
+`Handoff suite passed=1` on the last line. The test checks cursor
+composition in ScreenCaptureKit and replay through the panel. It cannot
+exclude a brief flash between samples or verify physical trackpad input.
+
 Build the [Windows client package](BUILD_WINDOWS.md) on Windows.
 The [upstream Sunshine build report](docs/upstream-sunshine.md) covers
 a separate build of the original Sunshine target.

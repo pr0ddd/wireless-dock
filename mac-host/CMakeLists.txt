@@ -7,6 +7,10 @@ target_link_libraries(WirelessDockHost PRIVATE wd_transport wd_panel_bridge wd_c
 set_target_properties(WirelessDockHost PROPERTIES AUTOMOC ON OBJCXX_STANDARD 17
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in")
 if(BUILD_TESTING)
+    target_sources(WirelessDockHost PRIVATE ../tests/handoff_check.mm)
+    set_source_files_properties(../tests/handoff_check.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_compile_definitions(WirelessDockHost PRIVATE WD_HANDOFF_CHECK)
+    target_link_libraries(WirelessDockHost PRIVATE "-framework ScreenCaptureKit")
     add_executable(wd_focus_panel_test focus_test.mm focus_panel.mm)
     set_target_properties(wd_focus_panel_test PROPERTIES OBJCXX_STANDARD 17)
     target_compile_options(wd_focus_panel_test PRIVATE -fobjc-arc)

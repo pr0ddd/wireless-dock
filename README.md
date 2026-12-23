@@ -43,7 +43,8 @@ desktop. The editor follows the displays Windows detects.
 4. For a trusted PC, enable **Paired Mac → Allow Windows control** once in
    the Windows tray. Enable **Control from Mac** for the selected Windows
    display. Grant the Mac host **Accessibility** for exclusive pointer
-   control. Move across the edge or use **Focus Windows** and click a Windows
+   control. This is required to cross from the built-in display.
+   Move across the edge or use **Focus Windows** and click a Windows
    window to type there. The Mac displays a focus indicator. Return through
    the edge, press Control + Option + Esc or double-tap Esc. The PC can
    release control locally with Ctrl + Alt + F12. Hybrid mode keeps input

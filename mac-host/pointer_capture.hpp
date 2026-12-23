@@ -2,7 +2,6 @@
 #pragma once
 #include <ApplicationServices/ApplicationServices.h>
 #include <QPointF>
-#include <QCursor>
 #include <functional>
 #include <utility>
 #include <unistd.h>
@@ -59,9 +58,8 @@ public:
         }
         return event;
     }
-    bool endHover() const {
-        if(!active()) return false;
-        auto event=newLocalMove(QCursor::pos());
+    static bool postLocalMove(QPoint point){
+        auto event=newLocalMove(point);
         if(!event) return false;
         CGEventPost(kCGSessionEventTap,event);
         CFRelease(event);

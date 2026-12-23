@@ -84,6 +84,31 @@ int main(int argc,char** argv){
     CHECK(originStream(mixed,3)==-1);
     CHECK(cross(tiles,0,{-4,520},{77,0},true).point==QPoint(73,520));
     const auto laptop=tiles[3].actual;
+    // Regression from the built-in panel. The hidden motion must not
+    // cross the seam back to macOS, even if an old delta arrives first.
+    WarpDelta warp;
+    for(auto offset:{QPoint(1511,0),QPoint(751,480),QPoint(-1511,-120)}){
+        for(int queued=0;queued<4;++queued){
+            warp.reset(offset);
+            QPoint pos(-5,400);
+            for(int j=0;j<queued;++j) pos+=warp.physical({-3,0}).toPoint();
+            pos+=warp.physical(offset+QPoint(-6,0)).toPoint();
+            CHECK(pos==QPoint(-11-3*queued,400));
+            CHECK(warp.physical(offset)==offset);
+        }
+    }
+    warp.reset({1511,0});
+    CHECK(warp.physical({-550,2})==QPointF(-550,2));
+    warp.reset({755,0});
+    CHECK(warp.physical({380,0})==QPointF(380,0));
+    CHECK(warp.physical({752,0})==QPointF(-3,0));
+    warp.reset({7,0});
+    CHECK(warp.physical({4,0})==QPointF(4,0));
+    warp.reset({755,0});
+    for(int j=0;j<4;++j) CHECK(warp.physical({-8,0})==QPointF(-8,0));
+    CHECK(warp.physical({755,0})==QPointF(755,0));
+    warp.reset();
+    CHECK(warp.physical({1511,0})==QPointF(1511,0));
     const auto win=tiles[0].logical;
     for(int y=0;y<laptop.height();++y){
         const auto there=sideLanding(laptop,win,{-1,y},-1);
