@@ -74,6 +74,19 @@ int main(int argc,char** argv){
     CHECK(cross(tiles,3,{500,1080},{0,-1},true).index==1);
     CHECK(cross(tiles,0,{-4,520},{77,0},true).point==QPoint(73,520));
     const auto laptop=tiles[3].actual;
+    InitialMotion entry{{224,0}};
+    CHECK(entry.take({218,3})==QPointF(-6,3));
+    CHECK(entry.take({218,3})==QPointF(218,3));
+    entry.relocation={224,0};
+    CHECK(entry.take({-280,4})==QPointF(-280,4));
+    entry.relocation={-224,90};
+    CHECK(entry.take({-224,90}).isNull());
+    for(auto display:{laptop,rect(right),rect(left),rect(center)}){
+        const auto inside=display.adjusted(200,200,-200,-200);
+        CHECK(inside.contains(holdPoint(display,display.topLeft())));
+        CHECK(inside.contains(holdPoint(display,display.bottomRight())));
+        CHECK(holdPoint(display,display.center())==display.center());
+    }
     const auto win=tiles[0].logical;
     for(int y=0;y<laptop.height();++y){
         const auto there=sideLanding(laptop,win,{-1,y},-1);

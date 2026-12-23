@@ -7,11 +7,10 @@
 
 namespace wd {
 // Main run loop only. Install for the duration of a Windows handoff. The
-// nonactivating panel still owns clicks, scroll and ordinary key events.
+// input panel still owns clicks, scroll and ordinary key events.
 class PointerCapture final {
     CFMachPortRef port=nullptr;
     CFRunLoopSourceRef source=nullptr;
-    CGPoint anchor{};
     static CGEventRef receive(CGEventTapProxy,CGEventType type,CGEventRef event,void* context){
         auto& self=*static_cast<PointerCapture*>(context);
         if(!self.port) return event;
@@ -24,11 +23,9 @@ class PointerCapture final {
         const auto dx=CGEventGetDoubleValueField(event,kCGMouseEventDeltaX);
         const auto dy=CGEventGetDoubleValueField(event,kCGMouseEventDeltaY);
         self.move({dx,dy},type!=kCGEventMouseMoved,CGEventGetTimestamp(event)*1e-9);
-        if(!self.port) return nullptr;
-        // Deliver to the same transparent surface, with a stationary
-        // location. No warp, synthetic move, or absolute position polling.
-        CGEventSetLocation(event,self.anchor);
-        return event;
+        // Consume the motion. Forwarding a modified event would still
+        // deliver a hover to the Dock, even with its location rewritten.
+        return nullptr;
     }
 public:
     std::function<void(QPointF,bool,double)> move;
@@ -38,10 +35,9 @@ public:
     PointerCapture& operator=(const PointerCapture&)=delete;
     ~PointerCapture(){stop();}
     bool active() const {return port!=nullptr;}
-    bool start(QPoint point){
+    bool start(){
         stop();
         if(!AXIsProcessTrusted()) return false;
-        anchor=CGPointMake(point.x(),point.y());
         constexpr CGEventMask mask=CGEventMaskBit(kCGEventMouseMoved)|
             CGEventMaskBit(kCGEventLeftMouseDragged)|CGEventMaskBit(kCGEventRightMouseDragged)|
             CGEventMaskBit(kCGEventOtherMouseDragged);

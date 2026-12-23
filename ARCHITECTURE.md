@@ -138,16 +138,18 @@ their shared edge.
 
 Each handoff uses a new turn number. While waiting for Windows to confirm
 entry, the host integrates motion and withholds clicks and keys. A late
-acknowledgment cannot complete a different turn. A [nonactivating
-panel](mac-host/focus_panel.mm) owns keyboard events without raising
-settings. The Mac hides its local pointer and disables cursor capture
-on its video streams.
+acknowledgment cannot complete a different turn. An [AppKit control
+panel](mac-host/focus_panel.mm) takes both main and key focus before
+activation, leaving preferences in the background. The Mac hides the
+local pointer and disables cursor capture on its video streams.
 
-With Accessibility enabled the [motion filter](mac-host/pointer_capture.hpp)
-pins the hidden pointer inside the panel. It only handles motion and drag
-events during Windows control. Without the filter the panel requests
-relative motion from macOS. Both paths use event deltas and preserve
-fractional motion. Only one path can feed the pointer during a turn.
+The host detaches the pointer from the mouse and positions it once
+inside the panel, clear of the Dock. With Accessibility enabled the
+[motion filter](mac-host/pointer_capture.hpp) consumes motion and drag
+events during Windows control. Without the filter the panel forwards
+relative events directly. Both paths retain fractional motion. Only
+one path feeds the pointer during a turn. On return, the host restores
+the pointer at the landing point before showing it.
 
 The Windows [receiver](windows-client/workspace_receiver.hpp) checks the
 paired grant, live session, target and active console. Absolute SendInput

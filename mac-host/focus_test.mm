@@ -1,10 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #import <AppKit/AppKit.h>
 #include "focus_panel.hpp"
+#include <QGuiApplication>
+#include <QCursor>
+#include <QTimer>
+#include <QScreen>
 #include <cstdio>
 
-int main(){
+int main(int argc,char** argv){
     @autoreleasepool {
+        // Explicit interactive smoke test. Never part of unattended ctest.
+        // No network connection, clipboard, keyboard logging or settings.
+        if(argc==2 && QString::fromUtf8(argv[1])=="--handoff"){
+            QGuiApplication app(argc,argv);
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            app.setQuitOnLastWindowClosed(false);
+            wd::FocusPanel panel;
+            const auto start=QCursor::pos();
+            auto* screen=app.screenAt(start);
+            if(!screen) return 4;
+            panel.input=[](auto){};
+            panel.leave=[&]{panel.hide(start);app.exit(5);};
+            QTimer::singleShot(100,&app,[&]{
+                if(!panel.show(screen->geometry(),"Test")) return app.exit(6);
+                QTimer::singleShot(250,&app,[&]{
+                    const bool focused=panel.key() && panel.activating() && panel.hidden() &&
+                                       panel.relative() && NSApp.isActive;
+                    std::fprintf(stderr,"focused=%d %s\n",focused,qPrintable(panel.takeMotionStats()));
+                    panel.hide(start);
+                    app.exit(focused && !panel.hidden() && !panel.relative() && !panel.key() ? 0 : 7);
+                });
+            });
+            return app.exec();
+        }
         [NSApplication sharedApplication];
         // Inspect the production panel without taking mouse or keyboard focus.
         wd::FocusPanel panel;

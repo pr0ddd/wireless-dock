@@ -156,6 +156,27 @@ struct Crossing { int index=-1; QPoint point; };
 inline QPoint clampPoint(const QRect& r,QPoint p){
     return {std::clamp(p.x(),r.left(),r.right()),std::clamp(p.y(),r.top(),r.bottom())};
 }
+// Keep the physical cursor clear of all Dock positions and hot corners
+// while the remote pointer owns motion. Never use this as a landing point.
+inline QPoint holdPoint(QRect r,QPoint start){
+    const int dx=std::min(224,r.width()/3),dy=std::min(224,r.height()/3);
+    return clampPoint(r.adjusted(dx,dy,-dx,-dy),start);
+}
+// Some mouse sources fold the initial relocation into their first delta.
+// Compare only that sample with the known displacement. No speed filter
+// is applied to subsequent trackpad input.
+struct InitialMotion {
+    QPointF relocation;
+    QPointF take(QPointF d){
+        const auto shift=relocation;
+        relocation={};
+        const auto difference=d-shift;
+        if(shift.manhattanLength()>=64 &&
+           QPointF::dotProduct(difference,difference)*9<QPointF::dotProduct(shift,shift))
+            return difference;
+        return d;
+    }
+};
 // A laptop shortcut joins two edges even though they don't touch in the
 // desktop layout. Map both endpoints exactly and keep any horizontal travel
 // beyond the seam. Coordinates stay in the shared layout until handoff.
