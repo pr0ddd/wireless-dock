@@ -8,6 +8,13 @@
 #include <limits>
 
 namespace wd::desk {
+// Compare without operator[] on a mutable object. Reading a missing key
+// that way inserts JSON null and turns a legacy Mac track into a mismatch.
+inline bool sameSource(const QJsonObject& requested,const QJsonObject& ready){
+    for(auto key:{"native","park","macInput"})
+        if(requested.value(key)!=ready.value(key)) return false;
+    return true;
+}
 inline QRect rect(const QJsonObject& m){
     return {m["x"].toInt(),m["y"].toInt(),m["width"].toInt(),m["height"].toInt()};
 }

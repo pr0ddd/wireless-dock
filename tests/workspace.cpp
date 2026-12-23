@@ -39,6 +39,15 @@ int main(int argc,char** argv){
         auto request=requestedProfile({{"monitors",rows},{"codec",2}});
         CHECK(validateProfile(request).isEmpty());
         auto tracks=request["tracks"].toArray();
+        for(auto t:tracks){
+            const auto sent=t.toObject();
+            auto received=object(json(sent));
+            received["hostX"]=123;
+            CHECK(sameSource(sent,received));
+            CHECK(received.contains("native")==sent.contains("native"));
+            received["native"]=!sent.value("native").toBool();
+            CHECK(!sameSource(sent,received));
+        }
         const auto p=plan(tracks);
         CHECK(p.virtuals.size()==count && p.sound==sound);
         CHECK(!count || (p.primary>=0 && p.virtuals[p.primary].topLeft()==QPoint()));
