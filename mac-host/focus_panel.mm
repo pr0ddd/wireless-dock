@@ -102,6 +102,12 @@ struct FocusPanel::Impl {
         if(CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess) relative=true;
         [surface.blank set];
     }
+    void hideCursor(){
+        // The Dock can undo a background hide during activation. Balance
+        // our own hide before requesting it as the foreground application.
+        if(hidden && CGDisplayShowCursor(display)!=kCGErrorSuccess) return;
+        hidden=CGDisplayHideCursor(display)==kCGErrorSuccess;
+    }
     void releasePointer(std::optional<QPoint> landing={}){
         capture.stop();
         if(activation){
@@ -253,6 +259,8 @@ bool FocusPanel::show(QRect where,QString role){
     [d->panel orderFrontRegardless];
     [d->panel makeKeyWindow];
     [d->panel makeMainWindow];
+    d->display=[d->panel.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    if(!d->display) d->display=CGMainDisplayID();
     // A background menu-bar process may still be awaiting activation.
     // The panel can accept key events during that transition. AppKit can
     // assign main status later, so do not abort the handoff here.
@@ -265,13 +273,12 @@ bool FocusPanel::show(QRect where,QString role){
                 [impl->panel makeMainWindow];
                 [impl->panel makeKeyWindow];
                 impl->hold();
+                if(CGDisplayIsBuiltin(impl->display)) impl->hideCursor();
             }];
         if(@available(macOS 14,*)) [NSApp activate];
         else [NSApp activateIgnoringOtherApps:YES];
     }
-    d->display=[d->panel.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-    if(!d->display) d->display=CGMainDisplayID();
-    d->hidden=CGDisplayHideCursor(d->display)==kCGErrorSuccess;
+    d->hideCursor();
     d->restoreCoalescing=NSEvent.isMouseCoalescingEnabled;
     if(d->restoreCoalescing) NSEvent.mouseCoalescingEnabled=NO;
     d->hold();
@@ -282,9 +289,17 @@ bool FocusPanel::show(QRect where,QString role){
         return false;
     }
     d->opened=true;
-    // The control surface already covers the exit point. A local move
-    // releases the previous hover without relocating the cursor.
-    d->capture.endHover(start);
+    // On the built-in panel the Dock can keep the pointer visible at the
+    // exit pixel. Release hover at a covered perimeter point on this same
+    // display. A streamed screen already excludes the cursor in capture.
+    auto point=start;
+    if(CGDisplayIsBuiltin(d->display)){
+        NSScreen* screen=d->panel.screen;
+        const bool dockOnRight=NSMaxX(screen.visibleFrame)<NSMaxX(screen.frame);
+        point=dockOnRight ? QPoint(where.center().x(),where.bottom())
+                          : QPoint(where.right(),where.center().y());
+    }
+    d->capture.endHover(point);
     return true;
 }
 void FocusPanel::rename(QString role){
