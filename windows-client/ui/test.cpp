@@ -54,7 +54,7 @@ static int remoteTests() {
     QMenu* menu = nullptr;
     for (auto* widget : QApplication::allWidgets()) {
         auto* candidate = qobject_cast<QMenu*>(widget);
-        if (!beforeWidgets.contains(widget) && candidate && candidate->actions().size() == 4 &&
+        if (!beforeWidgets.contains(widget) && candidate && candidate->actions().size() == 5 &&
             candidate->actions()[0]->text().startsWith("Wireless Dock")) menu = candidate;
     }
     CHECK(menu && !menu->actions()[0]->isEnabled() && menu->actions()[1]->isVisible());
@@ -154,7 +154,7 @@ static int remoteTests() {
         CHECK(mirror.loadRemote(packet));
         mirror.setRemoteAvailable(true);
         mirror.setPin("1234");
-        CHECK(mirror.pin().isEmpty() && !item("profiles")->isVisible() && !item("tab2")->isVisible());
+        CHECK(mirror.pin().isEmpty() && !item("profiles")->isVisible() && item("tab2")->isVisible());
         CHECK(!mirror.dirty() && w->title() == "Wireless Dock");
         CHECK(!mirror.saveAs("Guest") && !mirror.setShortcut(0, Qt::Key_A, Qt::ControlModifier));
         mirror.change("host", "unexpected");
@@ -310,6 +310,29 @@ static int remoteTests() {
         CHECK(mirror.loadRemote(wireCopy(pc.remoteSnapshot()), true));
         CHECK(!mirror.dirty() && changed.isEmpty() && localApply.isEmpty());
         shot("remoteAudio");
+        click("tab0");
+        const auto normal=mirror.draft()["monitors"].toList();
+        CHECK(mirror.saveWorkspace("Mac",1));
+        choose("sourcePresets",2);
+        CHECK(mirror.draft()["monitors"].toList()[1].toMap()["source"]=="windows");
+        CHECK(!mirror.saveWorkspace("Duplicate key",1));
+        CHECK(mirror.saveWorkspace("Play",2));
+        CHECK(mirror.loadWorkspace("Mac"));
+        CHECK(mirror.draft()["monitors"].toList()==normal);
+        CHECK(mirror.loadWorkspace("Play"));
+        mirror.edit(1,"suspend",true);
+        mirror.edit(1,"macInput",true);
+        mirror.setRates(-1,60,30);
+        const auto changedRows=mirror.draft()["monitors"].toList();
+        CHECK(changedRows[1].toMap()["fps"]==normal[1].toMap()["fps"]);
+        CHECK(changedRows[1].toMap()["rotation"]==normal[1].toMap()["rotation"]);
+        CHECK(changedRows[1].toMap()["suspend"].toBool());
+        shot("workspace");
+        click("tab2");
+        shot("macInput");
+        mirror.removeWorkspace("Play");
+        CHECK(mirror.workspaces()==QStringList{"Mac"});
+        mirror.discard();
         mirror.setStats("PC stats");
         click("tab3");
         CHECK(item("stats")->property("text") == "PC stats");
@@ -317,7 +340,15 @@ static int remoteTests() {
         QTest::qWait(30);
         CHECK(!w->isVisible() && stop.count() == 1);
     }
-    CHECK(QDir(mirrorPreferences.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+    // The Mac only persists explicit workspace presets. Never duplicate the PC profile or host credentials.
+    const auto files=QDir(mirrorPreferences.filePath("WirelessDock")).entryList(QDir::Files);
+    CHECK(files==QStringList{"Workspaces.ini"});
+    QFile saved(mirrorPreferences.filePath("WirelessDock/Workspaces.ini"));
+    CHECK(saved.open(QIODevice::ReadOnly));
+    const auto body=saved.readAll();
+    CHECK(!body.contains("pc-private.invalid") && !body.contains("hotkeys") && !body.contains("trusted"));
+    Panel restored(nullptr,true);
+    CHECK(restored.workspaces()==QStringList{"Mac"} && restored.workspaceShortcut("Mac")==1);
     return 0;
 }
 

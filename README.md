@@ -13,8 +13,8 @@
 macOS desktops over your local network. Keep the laptop display for your own
 workspace, drag a window onto a larger screen, and adjust each monitor from the
 Mac menu bar. After pairing, the Windows client runs in the tray.
-The editor follows the displays Windows detects. Each enabled output gets
-an independent stream.
+On each output choose either a streamed Mac desktop or the native Windows
+desktop. The editor follows the displays Windows detects.
 
 ![Display settings on the Mac with a pending change](windows-client/ui/screenshots/remoteEditor.png)
 
@@ -22,6 +22,56 @@ an independent stream.
 | --- | --- | --- |
 | ScreenCaptureKit and VideoToolbox | Paired TLS connections | D3D11VA and DXGI |
 | Virtual desktops and per-display encoding | Independent video streams | Hardware decoding and rotation |
+
+## Workspaces
+
+1. Choose **Display Settings…** on the Mac and select a monitor on the map.
+   Set **Source** to **Windows** to leave that physical display with the PC.
+   Its resolution and orientation follow Windows. The stream settings for the
+   Mac return when you switch back. **Release** removes the virtual display.
+   **Suspend** retains it without capturing it. Windows on a suspended Mac
+   desktop stay there and applications can still open windows on that desktop.
+2. Use **Source presets** to change several assignments. **Hybrid** gives
+   the first enabled side display to Windows. **Gaming** gives Windows the
+   center. **All Windows** works without a video channel. Keep the laptop
+   open if you need to return to macOS with no Mac stream.
+3. **Save…** stores a named workspace on this Mac with the physical display
+   inventory, video, layout and audio settings. Assign Control + Option + a
+   digit for immediate recall. **Workspaces** in the Mac menu applies a saved
+   layout immediately. In the editor, select a layout and click **Apply**.
+   A source change reconnects the media session. **Connect** starts it.
+4. For a trusted PC, enable **Paired Mac → Allow Windows control** once in
+   the Windows tray. Enable **Control from Mac** for the selected Windows
+   display. Move across the edge or use **Focus Windows** and click a Windows
+   window to type there. The Mac displays a focus indicator. Return through
+   the edge, press Control + Option + Esc or double-tap Esc. The PC can
+   release control locally with Ctrl + Alt + F12. Hybrid mode keeps input
+   from the PC to the Mac switched off.
+
+![Workspace editor](docs/workspace.png)
+
+### Keyboard, clipboard and files
+
+**Mac input** controls modifier mapping, scrolling and the optional
+Control + Option + W shortcut for switching the source under the pointer.
+Command maps to Ctrl, Option to Alt and Control to the Windows key by
+default. System-reserved shortcuts and elevated windows can intercept input.
+
+Enable **Allow clipboard and files** for this pairing in the Windows tray.
+The Mac has separate switches for clipboard sync and file drops.
+
+- Copy text or an image after connecting. On entry into Windows the Mac
+  sends its changed clipboard. When you return to the Mac the PC sends a
+  clipboard changed during Windows control. Use Command + V to paste. The
+  arrows in **Mac input** also send the current clipboard on demand.
+  Plain text and PNG are supported up to 32 MiB, images up to 24 megapixels.
+  Copying files uses the drop target instead. Clipboard contents may be
+  private. Disable sync before copying sensitive information.
+- Drag one or more local files toward the top of a desktop. Release them
+  over **Drop files to Windows** or **Drop files to Mac**. Transfers copy the
+  originals into **Downloads/Wireless Dock**. Name collisions receive a
+  numeric suffix. Transfers stop on disconnect. Directories, hidden files,
+  links and direct drops onto arbitrary remote folders are unsupported.
 
 ## Control the desk from the Mac
 
@@ -31,7 +81,7 @@ icon or click **…** in the panel for the full menu. The Windows
 agent stays in the tray. Its settings connection remains available when the
 displays are disconnected. **Connect** starts streaming.
 
-- **All displays** edits enabled external displays together. Select **Presets →
+- **All displays** edits active Mac streams together. Select **Presets →
   120 FPS · 60 Mbps** for three equal streams at 180 Mbps total, then click
   **Apply**. Selecting a frame rate alone leaves the bitrates unchanged. Use
   **Custom…** for any integer from 24 to 240 FPS or 5 to 200 Mbps.
@@ -211,8 +261,7 @@ Target frame rates are requests. See [benchmarks](benchmarks/README.md) and
 [text tests](benchmarks/text/README.md) for what has been measured. The tested
 M4 Pro lacks a hardware AV1 encoder. Sustained frame rates, input-to-photon
 latency, lid-closed battery operation, physical speaker output and exact color
-matching remain unverified. HDR, adaptive bitrate, clipboard and file transfer
-are outside this prototype.
+matching remain unverified. HDR and adaptive bitrate are outside this prototype.
 
 [Mac build](BUILD_MACOS.md) · [Windows build](BUILD_WINDOWS.md) ·
 [Architecture](ARCHITECTURE.md) ·

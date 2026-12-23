@@ -119,7 +119,8 @@ struct Panel::Impl {
     QVariantMap applied;
     QSize macSize{1512, 982};
     bool macVisible = true;
-    QVariantMap profiles;
+    QVariantMap profiles, workspaces;
+    QVariantMap controls{{"cmd",0},{"option",1},{"ctrl",2},{"scroll",0},{"clipboard",0},{"files",0},{"switchKey",0}};
     QString profile;
     QVariantMap appearance;
     QVariantMap current;
@@ -139,6 +140,12 @@ Panel::Panel(QObject* parent, bool remoteEditor, bool background) : QObject(pare
         d->local = std::make_unique<Impl::Local>();
         d->screens = screenInfo();
         stored = QJsonDocument::fromJson(d->local->store.value("v1").toByteArray()).toVariant().toMap();
+    }
+    if(remoteEditor){
+        QSettings prefs(QSettings::IniFormat,QSettings::UserScope,"WirelessDock","Workspaces");
+        d->workspaces=QJsonDocument::fromJson(prefs.value("profiles").toByteArray()).toVariant().toMap();
+        for(auto it=d->controls.begin();it!=d->controls.end();++it)
+            it.value()=prefs.value(it.key(),it.value()).toInt();
     }
     d->appearance = {{"language", "en"},
                      {"dark", stored.value("dark", true).toBool()},
@@ -414,6 +421,79 @@ QVariantList Panel::outputs() const {
         results.append(QVariantMap{{"id", QString::fromLatin1(device.id().toBase64())}, {"label", device.description()}});
     return results;
 }
+static QSettings workspaceStore(){
+    return QSettings(QSettings::IniFormat,QSettings::UserScope,"WirelessDock","Workspaces");
+}
+QVariantMap Panel::controls() const {return d->controls;}
+void Panel::setControl(QString key,int value){
+    if(!remote() || !d->controls.contains(key) || value<0 ||
+       value>((key=="cmd" || key=="option" || key=="ctrl") ? 2 : 1)) return;
+    d->controls[key]=value;
+    workspaceStore().setValue(key,value);
+    emit controlsChanged();
+}
+void Panel::controlWindows(QString role){
+    if(remote() && connected() && !busy() && !dirty()) emit windowsRequested(role);
+}
+void Panel::transferClipboard(bool toWindows){
+    if(remote() && connected() && !busy() && !dirty() && d->controls["clipboard"].toBool())
+        emit clipboardRequested(toWindows);
+}
+QStringList Panel::workspaces() const {return d->workspaces.keys();}
+int Panel::workspaceShortcut(QString name) const {return d->workspaces.value(name).toMap()["key"].toInt();}
+QString Panel::workspace() const {
+    if(!remoteLoaded() || !remote()) return {};
+    const auto config=media::publicConfig(d->current,draft()["macbook"].toMap());
+    for(auto i=d->workspaces.cbegin();i!=d->workspaces.cend();++i){
+        auto saved=i.value().toMap();
+        if(saved["config"].toMap()==config && sameDesk(saved["inventory"].toList(),inventory(d->screens))) return i.key();
+    }
+    return {};
+}
+bool Panel::saveWorkspace(QString name,int shortcut){
+    name=name.trimmed();
+    if(!remote() || !remoteAvailable() || !remoteLoaded() || busy() || !draftValidation().isEmpty() ||
+       name.isEmpty() || name.size()>40 || name.contains(QChar::Null) || shortcut<0 || shortcut>9) return false;
+    for(const auto& other:workspaces())
+        if(other!=name && shortcut && workspaceShortcut(other)==shortcut) return false;
+    const auto config=media::publicConfig(d->current,draft()["macbook"].toMap());
+    if(!media::validConfig(config)) return false;
+    auto next=d->workspaces;
+    next[name]=QVariantMap{{"inventory",inventory(d->screens)},{"config",config},{"key",shortcut}};
+    auto prefs=workspaceStore();
+    prefs.setValue("profiles",QJsonDocument::fromVariant(next).toJson(QJsonDocument::Compact));
+    prefs.sync();
+    if(prefs.status()!=QSettings::NoError) return false;
+    d->workspaces=next;
+    emit draftChanged();emit workspacesChanged();return true;
+}
+void Panel::removeWorkspace(QString name){
+    if(!remote() || !d->workspaces.remove(name)) return;
+    workspaceStore().setValue("profiles",QJsonDocument::fromVariant(d->workspaces).toJson(QJsonDocument::Compact));
+    emit draftChanged();emit workspacesChanged();
+}
+bool Panel::loadWorkspace(QString name){
+    if(!remote() || busy() || !remoteAvailable() || !remoteLoaded() || !d->workspaces.contains(name)) return false;
+    const auto saved=d->workspaces[name].toMap();
+    auto config=saved["config"].toMap();
+    if(!media::validConfig(config) || !sameDesk(saved["inventory"].toList(),inventory(d->screens))){
+        setStatus("Workspace needs its original displays");return false;
+    }
+    auto rows=config["monitors"].toList();
+    for(auto& row:rows){
+        auto m=row.toMap();
+        rematchManual(m,d->screens);
+        row=m;
+    }
+    config["monitors"]=rows;
+    auto next=d->current;
+    next.insert(config);
+    const auto issue=validate(resolveConfig(next));
+    if(!issue.isEmpty()){setStatus(issue);return false;}
+    d->current=next;
+    updateDraft();
+    return true;
+}
 QStringList Panel::profiles() const { return d->profiles.keys(); }
 QString Panel::profile() const { return d->profile; }
 QString Panel::status() const { return d->status; }
@@ -487,7 +567,7 @@ QString Panel::validate(const QVariantMap& config) const {
         const auto m = value.toMap();
         if (!m["enabled"].toBool()) continue;
         const int codec = config["codec"].toInt();
-        if (m["yuv444"].toBool() && codec != 0 && codec != 2)
+        if (m["source"] != "windows" && m["yuv444"].toBool() && codec != 0 && codec != 2)
             return "Select Auto or HEVC for 4:4:4.";
         if (!m["present"].toBool())
             return "Select an available screen for each monitor.";
@@ -513,7 +593,10 @@ QString Panel::validate(const QVariantMap& config) const {
     }
     if (!connectedTiles(occupied))
         return "Join the display edges so the pointer can move between screens.";
-    if (!config["outputId"].toString().isEmpty() && config["audio"].toBool()) {
+    const bool video=std::any_of(rows.begin(),rows.end(),[](auto v){
+        const auto m=v.toMap();return m["enabled"].toBool() && m["source"]!="windows";
+    });
+    if (video && !config["outputId"].toString().isEmpty() && config["audio"].toBool()) {
         for (const auto& item : outputs()) if (item.toMap()["id"] == config["outputId"]) return {};
         return "Select an available audio device.";
     }
@@ -636,7 +719,7 @@ void Panel::editStreams(int target, const QVariantMap& fields) {
     for (int i = 0; i < rows.size(); ++i) {
         if (target != -1 && target != i) continue;
         auto row = rows.at(i).toMap();
-        if (!row["enabled"].toBool()) continue;
+        if (!row["enabled"].toBool() || row["source"] == "windows") continue;
         row.insert(fields);
         if (row == rows.at(i).toMap()) continue;
         rows[i] = row;
@@ -661,7 +744,9 @@ void Panel::edit(int i, const QString& key, const QVariant& value) {
     auto list = d->current["monitors"].toList();
     auto m = list[i].toMap();
     const QRect was = bounds(m);
-    if ((key == "enabled" && i != Center) || key == "yuv444" || key == "hidpi")
+    if (key == "source" && (value == "mac" || value == "windows")) m[key] = value.toString();
+    else if ((key == "enabled" && i != Center) || key == "yuv444" || key == "hidpi" ||
+             key == "macInput" || key == "suspend")
         m[key] = value.toBool();
     else if (key == "screen") {
         m[key] = value.toString();
@@ -768,6 +853,11 @@ void Panel::selectBitrate(int index) {
     if (remote() && busy()) return;
     if(index<0 || index>=int(sideMbps.size())) return;
     auto next=withBitrates(d->current,sideMbps[index]);
+    auto nextRows=next["monitors"].toList();
+    const auto oldRows=d->current["monitors"].toList();
+    for(int i=0;i<nextRows.size();++i)
+        if(oldRows[i].toMap()["source"]=="windows") nextRows[i]=oldRows[i];
+    next["monitors"]=nextRows;
     if(next==d->current) return;
     d->current=next;
     updateDraft();
@@ -794,6 +884,7 @@ void Panel::preset(int index) {
     auto list = d->current["monitors"].toList();
     for (int i = 0; i < list.size(); ++i) {
         auto m = list[i].toMap();
+        if (m["source"] == "windows" || !m["enabled"].toBool()) continue;
         m["fps"] = spec.rate(m);
         list[i] = m;
     }
@@ -893,6 +984,23 @@ void Panel::updateTray() {
             menu.addAction(QString(), this, &Panel::disconnectRequested);
             menu.addSeparator();
             menu.addAction(QString(), this, [] { QCoreApplication::quit(); });
+            auto* permissions=menu.addMenu("Paired Mac");
+            for(QString field: {QString("workspacePeer"),QString("sharingPeer")}){
+                auto* action=permissions->addAction(field=="workspacePeer" ? "Allow Windows control" : "Allow clipboard and files");
+                action->setCheckable(true);
+                connect(permissions,&QMenu::aboutToShow,this,[action,field]{
+                    const auto peer=QSettings().value("trusted").toByteArray();
+                    action->setEnabled(!peer.isEmpty());
+                    action->setChecked(!peer.isEmpty() && QSettings().value(field).toByteArray()==peer);
+                });
+                connect(action,&QAction::triggered,this,[this,field](bool on){
+                    QSettings store;
+                    const auto peer=store.value("trusted").toByteArray();
+                    if(on && !peer.isEmpty()) store.setValue(field,peer);
+                    else store.remove(field);
+                    emit workspacePermissionChanged();
+                });
+            }
         }
         const auto actions = menu.actions();
         QString summary = d->status.simplified().left(96);

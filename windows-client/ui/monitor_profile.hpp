@@ -35,6 +35,7 @@ inline QVariantMap defaultRow(const QString& role, int count, const QVariantMap&
             {"fps", count == 3 ? 90 : main ? 120 : 60},
             {"bitrate", (count == 3 ? 45 : main ? 60 : 30) * Mbps},
             {"enabled", true}, {"screen", QString()}, {"serial", QString()},
+            {"source", "mac"}, {"suspend", false}, {"macInput", true},
             {"yuv444", false}, {"hidpi", false}};
 }
 
@@ -86,6 +87,8 @@ inline QVariantList resolve(QVariantList rows, const QVariantList& screens) {
         const int matched = name.isEmpty() ? i : findScreen(screens, name, m["serial"].toString());
         const bool present = matched >= 0 && matched < screens.size();
         m["autoScreen"] = name.isEmpty();
+        if (!m.contains("source")) m["source"] = "mac";
+        for (auto key : {"suspend", "macInput"}) if (!m.contains(key)) m[key] = QString::fromLatin1(key)=="macInput";
         m["present"] = present;
         if (present) m["screen"] = screens.at(matched).toMap()["name"];
         m.remove("serial");

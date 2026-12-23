@@ -31,6 +31,7 @@ ApplicationWindow {
     readonly property int macIndex: monitors.length
     readonly property int centerIndex: Math.max(0, monitors.findIndex(m => m.role === "center"))
     readonly property var centerDisplay: monitors[centerIndex]
+    readonly property bool streamGrid: canonical && nativeRows.length === 0
     readonly property bool canonical: monitors.map(m => m.role).join(",") === "left,center,right"
     readonly property string topology: JSON.stringify(monitors.map(m => [m.role, m.screen, m.present]))
     readonly property int activeMonitor: {
@@ -39,6 +40,16 @@ ApplicationWindow {
         return index < 0 ? centerIndex : index
     }
     readonly property bool laptop: activeMonitor === macIndex
+    readonly property bool windows: !laptop && monitor?.source === "windows"
+    readonly property var nativeRows: monitors.filter(m => m.enabled && m.source === "windows")
+    function applyLayoutPreset(i) {
+        const firstSide = monitors.findIndex(m => m.role !== "center" && m.enabled)
+        for(let n=0; n<monitors.length; ++n){
+            if(!monitors[n].enabled) continue
+            const useWindows = i===3 || (i===1 && n===firstSide) || (i===2 && n===centerIndex)
+            dock.edit(n,"source",useWindows ? "windows" : "mac")
+        }
+    }
     readonly property var monitor: laptop ? cfg.macbook : (monitors[activeMonitor] || centerDisplay)
     readonly property int outputIndex: laptop ? -1 : dock.displays.findIndex(s => s.name === monitor.screen)
     readonly property var tiles: monitors.concat([cfg.macbook])
@@ -60,8 +71,8 @@ ApplicationWindow {
         selectedRole = index === macIndex ? "macbook" : monitors[index].role
     }
     function targetRows(index) {
-        if (index < 0) return monitors.filter(m => m.enabled)
-        return monitors[index] && monitors[index].enabled ? [monitors[index]] : []
+        if (index < 0) return monitors.filter(m => m.enabled && m.source !== "windows")
+        return monitors[index] && monitors[index].enabled && monitors[index].source !== "windows" ? [monitors[index]] : []
     }
     function displayName(m, index) {
         if (canonical) return ["Left", "Center", "Right"][index]
@@ -88,7 +99,7 @@ ApplicationWindow {
     readonly property color danger: dark ? "#ffac9f" : "#b32728"
     readonly property color live: dark ? "#56e0b0" : "#008353"
     readonly property var roles: monitors.map((m,i) => displayName(m,i)).concat(["MacBook"])
-    readonly property int totalMbps: monitors.reduce((sum,m) => sum + (m.enabled ? m.bitrate / 1000000 : 0), 0)
+    readonly property int totalMbps: monitors.reduce((sum,m) => sum + (m.enabled && m.source !== "windows" ? m.bitrate / 1000000 : 0), 0)
     readonly property var screenChoices: {
         let options = ["Auto"]
         for (let i = 0; i < dock.displays.length; ++i)
@@ -112,7 +123,7 @@ ApplicationWindow {
             hide()
         } else Qt.quit()
     }
-    onPageChanged: { viewport.contentY = 0; scene.forceActiveFocus() }
+    onPageChanged: { scene.forceActiveFocus(); Qt.callLater(() => { viewport.contentY = 0 }) }
     onActiveFocusItemChanged: {
         if (!activeFocusItem || !viewport || !scene) return
         let child = activeFocusItem
@@ -310,7 +321,7 @@ ApplicationWindow {
         Layout.minimumWidth: 116
         model: choices.map(n => n + " " + unit).concat(["Custom…"])
         selection: choices.indexOf(amount)
-        displayText: !rows.length ? "Off" :
+        displayText: !rows.length ? (target >= 0 && win.monitors[target]?.source === "windows" ? "Windows" : "Off") :
                      amount ? amount + " " + unit : "Mixed"
         Accessible.name: (target < 0 ? "All displays" : win.roles[target]) + (frames ? " frame rate" : " bitrate")
         onActivated: (i) => {
@@ -357,7 +368,7 @@ ApplicationWindow {
         Layout.minimumWidth: 116
         model: chroma ? ["4:2:0", "4:4:4"] : ["1×", "HiDPI 2×"]
         selection: !rows.length || rows.some(m => m[key] !== rows[0][key]) ? -1 : Number(rows[0][key])
-        displayText: !rows.length ? "Off" :
+        displayText: !rows.length ? (target >= 0 && win.monitors[target]?.source === "windows" ? "Windows" : "Off") :
                      selection < 0 ? "Mixed" : model[selection]
         Accessible.name: (target < 0 ? "All displays" : win.roles[target]) + (chroma ? " chroma" : " scaling")
         onActivated: (i) => {
@@ -493,13 +504,13 @@ ApplicationWindow {
             Layout.leftMargin: 26; Layout.rightMargin: 26
             Layout.fillWidth: true; spacing: 26
             Repeater {
-                model: ["Displays", "Settings", "Keyboard", "Statistics"]
+                model: ["Displays", "Settings", dock.remote ? "Mac input" : "Keyboard", "Statistics"]
                 Button {
                     id: tab
                     required property string modelData
                     required property int index
                     objectName: "tab" + index
-                    visible: !dock.remote || index !== 2
+                    visible: true
                     text: modelData
                     hoverEnabled: true
                     implicitHeight: 42
@@ -593,8 +604,44 @@ ApplicationWindow {
                             }
                             Gap {}
                         }
+                        SettingsRow {
+                            visible: dock.remote
+                            Title { text: "Workspace" }
+                            Pick {
+                                objectName: "workspacePicker"
+                                Layout.preferredWidth: win.width < 830 ? 150 : 208
+                                selection: dock.workspaces.indexOf(dock.workspace)
+                                model: dock.workspaces
+                                enabled: dock.workspaces.length > 0
+                                displayText: dock.workspace || "Custom"
+                                Accessible.name: "Workspace"
+                                onActivated: (i) => { dock.loadWorkspace(dock.workspaces[i]); restoreSelection() }
+                            }
+                            ButtonBase {
+                                objectName: "saveWorkspace"
+                                text: "Save…"
+                                onClicked: {
+                                    workspaceName.text = dock.workspace
+                                    workspaceKey.currentIndex = dock.workspaceShortcut(dock.workspace)
+                                    workspaceSheet.error = false
+                                    workspaceSheet.open()
+                                    workspaceName.forceActiveFocus()
+                                }
+                            }
+                            Gap {}
+                            Pick {
+                                objectName: "sourcePresets"
+                                Layout.preferredWidth: 168
+                                selection: -1
+                                displayText: "Source presets"
+                                model: ["All macOS", "Hybrid", "Gaming", "All Windows"]
+                                Accessible.name: displayText
+                                onActivated: (i) => { win.applyLayoutPreset(i); restoreSelection() }
+                            }
+                        }
                         ColumnLayout {
                             id: ratesBlock
+                            visible: win.targetRows(-1).length > 0
                             Layout.fillWidth: true
                             spacing: 12
                             SettingsRow {
@@ -620,7 +667,7 @@ ApplicationWindow {
                                 Pick {
                                     id: presets
                                     objectName: "presets"
-                                    visible: !win.individual || win.canonical
+                                    visible: !win.individual || win.streamGrid
                                     Layout.preferredWidth: 124
                                     popupWidth: 268
                                     selection: -1
@@ -653,43 +700,43 @@ ApplicationWindow {
                                 FormatPick { target: -1; chroma: false }
                             }
                             GridLayout {
-                                visible: win.individual && win.canonical
+                                visible: win.individual && win.streamGrid
                                 Layout.fillWidth: true
                                 columns: 4; columnSpacing: 12; rowSpacing: 7
                                 Item { implicitWidth: 98 }
                                 Repeater {
-                                    model: win.canonical ? win.monitors.length : 0
+                                    model: win.streamGrid ? win.monitors.length : 0
                                     Caption {
                                         required property int index
-                                        text: win.roles[index]
+                                        text: win.roles[index] || ""
                                         color: win.monitors[index]?.enabled ? win.fg : win.muted
                                     }
                                 }
                                 LabelText { text: "Frame rate" }
                                 Repeater {
-                                    model: win.canonical ? win.monitors.length : 0
+                                    model: win.streamGrid ? win.monitors.length : 0
                                     RatePick { required property int index; target: index; frames: true }
                                 }
                                 LabelText { text: "Bitrate" }
                                 Repeater {
-                                    model: win.canonical ? win.monitors.length : 0
+                                    model: win.streamGrid ? win.monitors.length : 0
                                     RatePick { required property int index; target: index; frames: false }
                                 }
                                 LabelText { text: "Chroma" }
                                 Repeater {
-                                    model: win.canonical ? win.monitors.length : 0
+                                    model: win.streamGrid ? win.monitors.length : 0
                                     FormatPick { required property int index; target: index; chroma: true }
                                 }
                                 LabelText { text: "Scaling" }
                                 Repeater {
-                                    model: win.canonical ? win.monitors.length : 0
+                                    model: win.streamGrid ? win.monitors.length : 0
                                     FormatPick { required property int index; target: index; chroma: false }
                                 }
                             }
                             // Rows keep all four controls aligned on desks with any
                             // number of screens, even in the narrow settings window.
                             ColumnLayout {
-                                visible: win.individual && !win.canonical
+                                visible: win.individual && !win.streamGrid
                                 Layout.fillWidth: true
                                 spacing: 7
                                 SettingsRow {
@@ -706,9 +753,10 @@ ApplicationWindow {
                                     }
                                 }
                                 Repeater {
-                                    model: win.canonical ? 0 : win.monitors.length
+                                    model: win.streamGrid ? 0 : win.monitors.length
                                     SettingsRow {
                                         id: displayRow
+                                        visible: win.monitors[index]?.source !== "windows"
                                         required property int index
                                         spacing: win.width < 900 ? 8 : 12
                                         ButtonBase {
@@ -841,6 +889,46 @@ ApplicationWindow {
                                         text: !win.laptop && !win.monitor.present ? "Offline" : win.monitor.enabled ? "Primary" : "Off"
                                     }
                                 }
+                                SettingsRow {
+                                    visible: !win.laptop && win.monitor.enabled
+                                    LabelText { text: "Source" }
+                                    Gap {}
+                                    Pick {
+                                        objectName: "sourcePicker"
+                                        Layout.preferredWidth: 150
+                                        selection: win.windows ? 1 : 0
+                                        model: ["macOS", "Windows"]
+                                        Accessible.name: "Display source"
+                                        onActivated: (i) => { dock.edit(win.activeMonitor, "source", i ? "windows" : "mac"); restoreSelection() }
+                                    }
+                                }
+                                SettingsRow {
+                                    visible: win.windows && win.monitor.enabled
+                                    Caption { text: "Mac desktop" }
+                                    Gap {}
+                                    Pick {
+                                        objectName: "macDesktop"
+                                        Layout.preferredWidth: 132
+                                        model: ["Release","Suspend"]
+                                        selection: win.monitor?.suspend ? 1 : 0
+                                        Accessible.name: "Virtual Mac desktop"
+                                        onActivated: (i) => { dock.edit(win.activeMonitor,"suspend",i===1); restoreSelection() }
+                                    }
+                                }
+                                Check {
+                                    visible: win.windows && win.monitor.enabled
+                                    objectName: "macControl"
+                                    text: "Control from Mac"
+                                    checked: !!win.monitor?.macInput
+                                    onClicked: dock.edit(win.activeMonitor,"macInput",checked)
+                                }
+                                ButtonBase {
+                                    visible: dock.remote && win.windows && win.monitor.enabled && win.monitor.macInput
+                                    enabled: dock.connected && !win.edited && !dock.busy
+                                    text: "Focus Windows"
+                                    Layout.fillWidth: true
+                                    onClicked: dock.controlWindows(win.monitor.role)
+                                }
                                 RowLayout {
                                     id: brightnessRow
                                     Layout.fillWidth: true
@@ -922,7 +1010,8 @@ ApplicationWindow {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 5
-                                    Caption { text: "Resolution" }
+                                    visible: !win.windows || win.monitor.suspend
+                                    Caption { text: win.windows ? "Mac resolution" : "Resolution" }
                                     SettingsRow {
                                         spacing: 8
                                         Dimension { field: "width" }
@@ -938,7 +1027,7 @@ ApplicationWindow {
                                                                 win.centerDisplay.height, 0)
                                 }
                                 ColumnLayout {
-                                    visible: !win.laptop
+                                    visible: !win.laptop && !win.windows
                                     Layout.fillWidth: true
                                     spacing: 5
                                     Caption { text: "Rotation" }
@@ -1230,6 +1319,94 @@ ApplicationWindow {
                     }
 
                     ColumnLayout {
+                        visible: dock.remote && win.page === 2
+                        Layout.fillWidth: true
+                        spacing: 16
+                        Title { text: "Windows control" }
+                        SettingsRow {
+                            LabelText { text: "Return to Mac" }
+                            Gap {}
+                            Caption { text: "Control + Option + Esc" }
+                        }
+                        SettingsRow {
+                            Check {
+                                text: "Switch source under pointer"
+                                checked: !!dock.controls.switchKey
+                                onClicked: dock.setControl("switchKey", checked ? 1 : 0)
+                            }
+                            Gap {}
+                            Caption { text: "Control + Option + W" }
+                        }
+                        Rule {}
+                        Title { text: "Windows keys" }
+                        Repeater {
+                            model: ["cmd","option","ctrl"]
+                            SettingsRow {
+                                id: keyMap
+                                required property int index
+                                required property string modelData
+                                LabelText { text: ["Command","Option","Control"][keyMap.index] }
+                                Gap {}
+                                Pick {
+                                    Layout.preferredWidth: 180
+                                    model: ["Ctrl","Alt","Windows"]
+                                    selection: dock.controls[keyMap.modelData]
+                                    Accessible.name: "Modifier " + keyMap.modelData
+                                    onActivated: (i) => { dock.setControl(keyMap.modelData,i); restoreSelection() }
+                                }
+                            }
+                        }
+                        Check {
+                            text: "Reverse scrolling"
+                            checked: !!dock.controls.scroll
+                            onClicked: dock.setControl("scroll",checked ? 1 : 0)
+                        }
+                        Rule {}
+                        Title { text: "Sharing" }
+                        SettingsRow {
+                            Check {
+                                text: "Sync clipboard on switch"
+                                checked: !!dock.controls.clipboard
+                                onClicked: dock.setControl("clipboard", checked ? 1 : 0)
+                            }
+                            Gap {}
+                            RowLayout {
+                                enabled: dock.connected && !win.edited && !dock.busy && !!dock.controls.clipboard &&
+                                         win.nativeRows.some(m => m.macInput)
+                                ButtonBase { text: "Mac → Windows"; onClicked: dock.transferClipboard(true) }
+                                ButtonBase { text: "Windows → Mac"; onClicked: dock.transferClipboard(false) }
+                            }
+                        }
+                        SettingsRow {
+                            Check {
+                                text: "Drag files between computers"
+                                checked: !!dock.controls.files
+                                onClicked: dock.setControl("files", checked ? 1 : 0)
+                            }
+                            Gap {}
+                            Caption {text:"Downloads / Wireless Dock"}
+                        }
+                        Rule {}
+                        Title { text: "Saved workspaces" }
+                        Repeater {
+                            model: dock.workspaces
+                            SettingsRow {
+                                id: savedDesk
+                                required property string modelData
+                                LabelText { Layout.fillWidth: true; text: savedDesk.modelData; textFormat: Text.PlainText }
+                                Caption {
+                                    readonly property int n: dock.workspaceShortcut(savedDesk.modelData)
+                                    text: n ? "Control + Option + " + n : ""
+                                }
+                                IconAction {
+                                    glyph: "delete"
+                                    label: "Delete workspace"
+                                    onClicked: { removeWorkspace.name = savedDesk.modelData; removeWorkspace.open() }
+                                }
+                            }
+                        }
+                    }
+                    ColumnLayout {
                         visible: win.page === 3
                         Layout.fillWidth: true; spacing: 18
                         Title { text: "Session statistics" }
@@ -1358,6 +1535,59 @@ ApplicationWindow {
                     enabled: win.canCommand && !customRate.stale && valueField.acceptableInput && Number.isInteger(Number(valueField.text))
                     prominent: true
                     onClicked: customRate.commit()
+                }
+            }
+        }
+    }
+    Sheet {
+        id: removeWorkspace
+        property string name: ""
+        contentItem: ColumnLayout {
+            Title { text: "Delete workspace?" }
+            LabelText { text: removeWorkspace.name; textFormat: Text.PlainText; Layout.fillWidth: true }
+            SettingsRow {
+                Gap {}
+                ButtonBase { text: "Cancel"; onClicked: removeWorkspace.close() }
+                ButtonBase { text: "Delete"; onClicked: { dock.removeWorkspace(removeWorkspace.name); removeWorkspace.close() } }
+            }
+        }
+    }
+    Sheet {
+        id: workspaceSheet
+        property bool error: false
+        contentItem: ColumnLayout {
+            spacing: 14
+            Title { text: "Save workspace" }
+            Field {
+                id: workspaceName
+                Layout.fillWidth: true
+                maximumLength: 40
+                placeholderText: "Workspace name"
+                Accessible.name: placeholderText
+            }
+            SettingsRow {
+                Caption { text: "Shortcut" }
+                Gap {}
+                Pick {
+                    id: workspaceKey
+                    selection: 0
+                    Layout.preferredWidth: 218
+                    Accessible.name: "Workspace shortcut"
+                    model: ["None"].concat([1,2,3,4,5,6,7,8,9].map(n => "Control + Option + " + n))
+                }
+            }
+            Caption { visible: workspaceSheet.error; text: "Check the name, shortcut and layout."; color: win.danger }
+            SettingsRow {
+                Gap {}
+                ButtonBase { text: "Cancel"; onClicked: workspaceSheet.close() }
+                ButtonBase {
+                    text: dock.workspaces.includes(workspaceName.text.trim()) ? "Replace" : "Save"
+                    enabled: workspaceName.text.trim().length > 0
+                    prominent: true
+                    onClicked: {
+                        if (dock.saveWorkspace(workspaceName.text,workspaceKey.currentIndex)) workspaceSheet.close()
+                        else workspaceSheet.error = true
+                    }
                 }
             }
         }

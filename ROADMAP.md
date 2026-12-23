@@ -25,5 +25,5 @@
   correction on unstable networks. Use the results to guide adaptive bitrate.
 - Verify that macOS retains permissions between successive Developer ID
   releases. Sign the Windows installer and review third-party licenses.
-- Evaluate multiple paired computers and optional clipboard, image and file
-  transfer over separately negotiated channels.
+- Test multiple paired computers, native folder drops, transfer progress
+  and resume. Measure control latency during sustained file transfers.

@@ -15,10 +15,11 @@
 #include <QScreen>
 #ifdef Q_OS_WIN
 #include <wd/monitor_brightness.hpp>
+#include "workspace_receiver.hpp"
 #endif
 #include <cstdio>
 #include <QKeyEvent>
-class Escape final : public QObject {
+class TrialEscape final : public QObject {
     bool eventFilter(QObject*,QEvent* e) override{
         if(e->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(e)->key()==Qt::Key_Escape){
             QCoreApplication::exit(7);return true;
@@ -50,7 +51,7 @@ static int trial(QCoreApplication& app,QStringList args){
     if(reconnect) config["grace"]=10;
     bool screens=args.contains("--screens");
     config["fullscreen"]=screens;
-    Escape escape;
+    TrialEscape escape;
     if(screens || args.contains("--preview")) app.installEventFilter(&escape);
     Client client(true,screens || args.contains("--preview"));
     QObject::connect(&client,&Client::pin,[](QString pin){if(!pin.isEmpty()){fprintf(stdout,"PAIR %s\n",qPrintable(pin));fflush(stdout);}});
@@ -101,6 +102,16 @@ int main(int argc,char** argv){
         QLockFile lock(root+"/client.lock");
         if(!lock.tryLock(0)) return 0;
         const bool agent=app->arguments().contains("--tray");
+        // Explicit per-user provisioning for an already PIN-paired installation.
+        if(app->arguments().contains("--allow-paired-mac")){
+            QSettings store;
+            const auto peer=store.value("trusted").toByteArray();
+            if(peer.isEmpty()) return 3;
+            store.setValue("workspacePeer",peer);
+            if(app->arguments().contains("--allow-sharing")) store.setValue("sharingPeer",peer);
+            store.sync();
+            if(store.status()!=QSettings::NoError) return 4;
+        }
         ui::Panel panel(nullptr,false,agent);
         // Create a separate comparison profile without modifying the current one.
         if(app->arguments().contains("--try-444")){
@@ -127,6 +138,9 @@ int main(int argc,char** argv){
         MonitorBrightness brightness;
 #endif
         Client client;
+#ifdef Q_OS_WIN
+        desk::Receiver receiver(client,panel);
+#endif
         DesktopPanel desktop(panel,[&client](const QJsonObject& m){return client.sendPanel(m);});
         QObject::connect(&client,&Client::panelAvailable,&desktop,&DesktopPanel::available);
         QObject::connect(&client,&Client::panelMessage,&desktop,&DesktopPanel::receive);

@@ -71,7 +71,7 @@ Item {
             readonly property bool moving: map.moving === index && !!map.preview
             readonly property bool live: m.enabled && (laptop || m.present !== false)
             readonly property var stream: laptop ? null : map.controller.liveFormats[m.role]
-            readonly property string format: stream ? (stream.yuv444 ? "4:4:4" : "4:2:0")
+            readonly property string format: stream?.["native"] ? "Windows" : stream ? (stream.yuv444 ? "4:4:4" : "4:2:0")
                                                     + (stream.hidpi ? " · 2×" : " · 1×") : ""
             readonly property color ink: live || map.dark ? "#eefaff" : "#203744"
             readonly property color trim: moving && map.conflict ? "#ff8d80" : moving ? map.guide :
@@ -138,8 +138,8 @@ Item {
                     const h = center.height
                     const top = tile.m.y, left = tile.m.x
                     const blue = c.createLinearGradient(0,0,0,height)
-                    blue.addColorStop(0, "#102735")
-                    blue.addColorStop(1, "#124367")
+                    blue.addColorStop(0, tile.m.source === "windows" ? "#211e4c" : "#102735")
+                    blue.addColorStop(1, tile.m.source === "windows" ? "#52418c" : "#124367")
                     c.fillStyle = blue
                     c.fillRect(0,0,width,height)
                     // Continuous luminous contour lines in the monitor plane.
@@ -229,7 +229,7 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     visible: tile.width > 68 && tile.height > 57
                     text: !tile.live ? (tile.m.enabled ? "Offline" : "Off") : tile.laptop ? "Primary" :
-                          tile.m.width + " × " + tile.m.height
+                          tile.m.source === "windows" ? "Windows" : tile.m.width + " × " + tile.m.height
                     font.pixelSize: tile.width < 110 ? 11 : 13
                     color: tile.live ? "#d0effe" : tile.ink
                 }
@@ -237,7 +237,7 @@ Item {
                     objectName: "liveFormat" + tile.index
                     anchors.horizontalCenter: parent.horizontalCenter
                     visible: !!tile.stream && tile.width > 84 && tile.height > 82
-                    text: tile.stream ? "Live  " + tile.format : ""
+                    text: tile.stream?.["native"] && tile.m.source === "windows" ? (tile.stream.park ? "Suspended" : "Native") : tile.stream ? "Live  " + tile.format : ""
                     font.pixelSize: tile.width < 114 ? 10 : 12
                     font.weight: Font.Medium
                     color: tile.live ? "#94f3db" : tile.ink

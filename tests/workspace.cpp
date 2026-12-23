@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "exchange.hpp"
+#include "workspace.hpp"
+#include "transport.hpp"
+#include <QApplication>
+#include <QClipboard>
+#include <QDeadlineTimer>
+#include <QDir>
+#include <QTemporaryDir>
+#include <QMimeData>
+#include <QImage>
+#include <cstdio>
+
+#define CHECK(expr) do{ if(!(expr)){std::fprintf(stderr,"workspace check failed at %d: %s\n",__LINE__,#expr);return 1;} }while(false)
+
+using namespace wd;
+using namespace wd::desk;
+static QJsonObject row(QString role,int x,int y,int w,int h){
+    return {{"role",role},{"x",x},{"y",y},{"width",w},{"height",h},{"fps",120},{"bitrate",60000000}};
+}
+int main(int argc,char** argv){
+    qputenv("QT_QPA_PLATFORM","offscreen");
+    QApplication app(argc,argv);
+    CHECK(app.platformName()=="offscreen");
+    const auto left=row("left",-1920,0,1920,1080),center=row("center",0,0,1920,1080),right=row("right",1920,-416,1080,1920);
+    for(int combination=0;combination<27;++combination){
+        int n=combination,count=0,sound=-1;
+        QVariantList rows;
+        for(auto t:{left,center,right}){
+            const int mode=n%3;n/=3;
+            t["enabled"]=true;
+            t["source"]=mode ? "windows" : "mac";
+            t["suspend"]=mode==2;
+            t["macInput"]=true;
+            if(mode!=1) ++count;
+            if(!mode && (sound<0 || t["role"]=="center")) sound=int(rows.size());
+            rows<<t.toVariantMap();
+        }
+        auto request=requestedProfile({{"monitors",rows},{"codec",2}});
+        CHECK(validateProfile(request).isEmpty());
+        auto tracks=request["tracks"].toArray();
+        const auto p=plan(tracks);
+        CHECK(p.virtuals.size()==count && p.sound==sound);
+        CHECK(!count || (p.primary>=0 && p.virtuals[p.primary].topLeft()==QPoint()));
+        for(int i=0;i<3;++i){
+            auto t=tracks[i].toObject();
+            CHECK((p.index[i]<0)==(t["native"].toBool() && !t["park"].toBool()));
+            if(p.index[i]<0) continue;
+            for(int j=0;j<i;++j) if(p.index[j]>=0) CHECK(!p.virtuals[p.index[i]].intersects(p.virtuals[p.index[j]]));
+        }
+        if(combination){
+            CHECK(request["viewOnly"].toBool());
+            request["viewOnly"]=false;
+            CHECK(!validateProfile(request).isEmpty());
+        }
+    }
+    const QVector<Tile> tiles={{"left",rect(left),{},true,true},{"center",rect(center),rect(center)},
+        {"right",rect(right),{},true,true},{"macbook",{204,1080,1512,982},{0,0,1512,982}}};
+    CHECK(cross(tiles,1,{0,940},{-1,0},false).index==0);
+    CHECK(cross(tiles,1,{1919,800},{2,0},false).index==2);
+    CHECK(cross(tiles,2,{1920,800},{-2,0},true).index==1);
+    CHECK(cross(tiles,3,{204,1210},{-1,0},true).index==0);
+    CHECK(cross(tiles,3,{1715,1790},{1,0},true).index==2);
+    CHECK(cross(tiles,3,{1715,1790},{1,0},false).index<0);
+    CHECK(cross(tiles,3,{500,1080},{0,-1},true).index==1);
+    for(QString s:{"..","a/b","a\\b","foo:bar","COM1.dat","NUL"," .","bad.","",".hidden"})
+        CHECK(!Exchange::validName(s));
+    QTemporaryDir root;
+    CHECK(root.isValid());
+    QQueue<QJsonObject> ab,ba;
+    auto enqueue=[](QQueue<QJsonObject>& to,const QJsonObject& m){
+        auto wire=json(m);
+        if(wire.size()>WD_MAX_JSON) return false;
+        to.enqueue(object(wire));return true;
+    };
+    Exchange a([&](auto m){return enqueue(ab,m);},root.filePath("local"));
+    Exchange b([&](auto m){return enqueue(ba,m);},root.filePath("remote"));
+    int saved=0;
+    b.notify=[&](QString text){if(text.startsWith("Saved")) ++saved;};
+    auto pump=[&](int count){
+        QDeadlineTimer until(3000);
+        while(!until.hasExpired()){
+            QCoreApplication::processEvents(QEventLoop::AllEvents,3);
+            while(!ab.isEmpty()) b.receive(ab.dequeue());
+            while(!ba.isEmpty()) a.receive(ba.dequeue());
+            if(saved>=count) return true;
+        }
+        return false;
+    };
+    const QString path=root.filePath("example.txt");
+    QByteArray payload(512*1024,'x');payload[399998]='.';
+    QFile out(path);
+    CHECK(out.open(QIODevice::WriteOnly) && out.write(payload)==payload.size());out.close();
+    a.sendFiles({path}); CHECK(ab.isEmpty());
+    a.enable(true,true);b.enable(true,true);
+    a.sendFiles({path,path});CHECK(pump(2));
+    for(auto leaf:{"example.txt","example (2).txt"}){
+        QFile in(root.filePath(QString("remote/")+leaf));
+        CHECK(in.open(QIODevice::ReadOnly) && in.readAll()==payload);
+    }
+    auto clipboard=app.clipboard();
+    clipboard->setText("test");
+    a.pushClipboard();
+    CHECK(ab.size()==1);
+    auto text=ab.dequeue();
+    clipboard->clear();
+    CHECK(b.receive(text) && clipboard->text()=="test");
+    b.pushClipboard();CHECK(ba.isEmpty());
+    QImage image(5,9,QImage::Format_RGB32);image.fill(Qt::red);
+    clipboard->setImage(image);a.pushClipboard();CHECK(ab.size()==1);
+    clipboard->clear();CHECK(b.receive(ab.dequeue()) && clipboard->image()==image);
+    auto data=new QMimeData;data->setText("test");data->setData("org.nspasteboard.ConcealedType","1");
+    clipboard->setMimeData(data);a.pushClipboard();CHECK(ab.isEmpty());
+    a.sendFiles({path});CHECK(!ab.isEmpty());
+    CHECK(b.receive(ab.dequeue()));
+    b.reset();
+    CHECK(QDir(root.filePath("remote")).entryList(QDir::Files|QDir::Hidden).size()==2);
+    CHECK(b.receive(text) && clipboard->text()=="test");
+    return 0;
+}

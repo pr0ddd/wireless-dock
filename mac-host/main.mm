@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QMenu>
 #include "dock_application.hpp"
+#include "workspace.hpp"
 #include <QScreen>
 #include <QInputDialog>
 #include <QDesktopServices>
@@ -194,6 +195,10 @@ int main(int argc,char** argv){
                 if(draft.contains(key) && prefs.value(field,true)!=draft[key]) prefs.setValue(field,draft[key]);
             }
         });
+        if(app.arguments().contains("--workspace-sharing")){
+            editor.setControl("clipboard",1);editor.setControl("files",1);editor.setControl("switchKey",1);
+        }
+        Workspace workspace(host,editor,menu);
         MacPanel dashboard(editor,[&](const QJsonObject& m){return host.sendPanel(m);});
         QObject::connect(&host,&Host::panelAvailable,&dashboard,&MacPanel::available);
         QObject::connect(&host,&Host::panelMessage,&dashboard,&MacPanel::receive);
@@ -231,6 +236,57 @@ int main(int argc,char** argv){
             showOnce();
         });
         QObject::connect(&dashboard,&MacPanel::accepted,&menu,[&]{trace("PC confirmed settings command");});
+        QObject::connect(&host,&Host::deskMessage,&menu,[trace](const QJsonObject& m){
+            if(m["op"]=="available")
+                trace(QString("Workspace input=%1 sharing=%2").arg(m["input"].toBool()).arg(m["sharing"].toBool()));
+            else if(m["op"]=="entered") trace("Windows focus acknowledged");
+        });
+        // Optional initial layout provisioning uses the normal validated panel
+        // path, so reconnects and app restarts never replay an edit.
+        const auto args=app.arguments();
+        const int chosen=args.indexOf("--workspace");
+        if(chosen>=0 || args.contains("--prepare-workspaces")){
+            QObject::connect(&dashboard,&MacPanel::snapshotLoaded,&menu,[&,args,chosen]{
+                QTimer::singleShot(0,&menu,[&,args,chosen]{
+                    if(!editor.remoteLoaded() || !editor.remoteAvailable() || editor.busy() || editor.dirty()) return;
+                    if(args.contains("--prepare-workspaces") && editor.workspaces().isEmpty()){
+                        if(editor.macIndex()<2 || !editor.draftValidation().isEmpty() || !editor.saveWorkspace("Original",0)){
+                            trace("Could not save initial workspace");return;
+                        }
+                        const QStringList names{"Work","Hybrid","Gaming","Windows"};
+                        const auto rows=editor.draft()["monitors"].toList();
+                        int side=-1;
+                        for(int i=0;i<rows.size();++i)
+                            if(i!=editor.centerIndex() && (side<0 || rows[i].toMap()["role"]=="left")) side=i;
+                        for(int j=0;j<names.size();++j){
+                            for(int i=0;i<rows.size();++i){
+                                const bool pc=j==3 || (j==1 && i==side) || (j==2 && i==editor.centerIndex());
+                                if(!rows[i].toMap()["enabled"].toBool()) editor.edit(i,"enabled",true);
+                                editor.edit(i,"source",pc ? "windows" : "mac");
+                                editor.edit(i,"macInput",true);
+                                editor.edit(i,"suspend",false);
+                            }
+                            if(!editor.saveWorkspace(names[j],j+1)){
+                                trace("Could not save workspace preset");editor.discard();return;
+                            }
+                        }
+                        editor.loadWorkspace("Original");
+                    }
+                    if(chosen<0 || !editor.loadWorkspace(args.value(chosen+1))) return;
+                    const bool start=args.contains("--connect") && !editor.connected();
+                    if(!editor.dirty()){
+                        if(start) dashboard.requestSession(true);
+                        return;
+                    }
+                    if(start) QObject::connect(&dashboard,&MacPanel::accepted,&menu,[&]{
+                        QTimer::singleShot(300,&menu,[&]{
+                            if(!editor.connected() && !editor.dirty() && !editor.busy()) dashboard.requestSession(true);
+                        });
+                    },Qt::SingleShotConnection);
+                    editor.apply();
+                });
+            },Qt::SingleShotConnection);
+        }
         QObject::connect(&menu,&QMenu::aboutToShow,&menu,updateAction);
         updateAction();
         menu.addAction(QStringLiteral("Statistics…"),[&]{
@@ -277,15 +333,16 @@ int main(int argc,char** argv){
             screens->clear();
             levels.clear();
             if(!lines.isEmpty()) trace(lines.join(" | "));
+            const auto outputs=host.outputs();
             for(int i=0;i<lines.size();++i){
-                const auto& device=host.activeScreens().at(i);
-                trace(QStringLiteral("Capture %1 display=%2 model=%3")
+                const auto& device=outputs.at(i);
+                if(device.id) trace(QStringLiteral("Capture %1 display=%2 model=%3")
                     .arg(QString::fromStdString(device.spec.role)).arg(device.id)
                     .arg(CGDisplayModelNumber(device.id)));
                 auto a=screens->addAction(lines[i]);
                 a->setEnabled(false);
                 a->setData(lines[i]);
-                levels[QString::fromStdString(host.activeScreens().at(i).spec.role)]=a;
+                levels[QString::fromStdString(device.spec.role)]=a;
             }
         });
         QObject::connect(&host,&Host::brightnessChanged,&menu,[&](QString role,int percent){

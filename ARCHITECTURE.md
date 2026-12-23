@@ -1,7 +1,7 @@
 # Wireless Dock architecture
 
 Wireless Dock runs one host process on macOS and one client process on Windows.
-A single pairing covers the whole desk. Each enabled Windows output gets an
+A single pairing covers the whole desk. Each output assigned to macOS gets an
 independent macOS display, capture stream, encoder, video connection, decoder
 and presentation window. The displays share one input handler and one audio
 stream. A separate settings connection lets the Mac control the PC while
@@ -83,11 +83,12 @@ The wire header and record checks are in the common-c fork under
 4. **Bind the video tracks.** Each video connection sends `WD_BIND` with
    its track index and the session token. The host checks that the peer
    certificate matches the control connection and that the track is still
-   free. Once every track has bound, the host clears the token and starts
+   free. Once every video track has bound, the host clears the token and starts
    capture. `WD_PLAY` signals successful startup.
 5. **Stream and stop.** Each video track has its own TCP/TLS connection
    with `TCP_NODELAY`. Input, statistics and stereo 48 kHz, 16-bit PCM share
-   the session control connection. Only the `center` capture requests audio.
+   the session control connection. The center capture requests audio when
+   available. Otherwise the first streaming capture supplies audio.
    On teardown the host releases input and stops capture before releasing
    the displays. A recoverable interruption can retain displays for the
    paired client during a configurable grace period of 0–120 seconds.
@@ -114,6 +115,37 @@ Persistent pressure drops
 frames and triggers one pending request for a new keyframe after the queue
 drains. Each track can request a refresh at most once per 120 ms.
 See the [send queue experiment](benchmarks/drop-analysis.md).
+
+## Mixed workspaces
+
+The physical inventory is stable across source changes. The host derives a
+separate [virtual layout](shared/workspace.hpp) from the requested sources.
+Native Windows entries keep their track indices for brightness and input.
+They have no video socket, encoder, decoder or covering window. Parked
+displays remain in the virtual layout for WindowServer to reuse. If releasing
+the center disconnects the Mac layout, the remaining surfaces are re-anchored
+in a connected row. The logical map still drives edge transitions. The
+client verifies explicit workspace support and matching role and source
+fields before enabling interaction. Use matching host and client builds.
+
+The [focus window](mac-host/workspace.mm) accepts local keyboard events
+only while the user is controlling a Windows display. An ordinary Qt
+window receives the events. The only system-wide key registrations are
+the enabled workspace shortcuts. The Windows [receiver](windows-client/workspace_receiver.hpp)
+checks the previously paired identity's local grant, live session, target
+and active console. It maps the pointer into the native monitor rectangle
+and releases pressed keys and buttons on exit, timeout or disconnect.
+A focus heartbeat is independent of the session ping. The Windows tray can
+revoke control and sharing independently.
+
+Input and transfers use bounded WD_DESK records on the authenticated
+session connection. The settings connection cannot send desktop input.
+The [exchange](shared/exchange.cpp) sends changed clipboard data on a
+focus transition. Files are pushed from explicit local drops. Receivers
+accept a base name and bytes, never a remote path to read. A per-transfer
+ID and byte offset acknowledge each chunk before the next one is sent.
+Temporary files are discarded on interruption. No transfer executes or
+opens an incoming file. This is a trusted-LAN feature.
 
 ## Display mapping, capture and presentation
 

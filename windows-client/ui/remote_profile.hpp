@@ -36,14 +36,20 @@ inline bool text(const QVariant& v, int maximum) {
 }
 inline bool boolean(const QVariant& v) { return v.typeId() == QMetaType::Bool; }
 inline constexpr Fields monitorKeys = {"role", "enabled", "x", "y", "width", "height",
-                                      "fps", "bitrate", "rotation", "hidpi", "yuv444", "screen", "serial"};
+                                      "fps", "bitrate", "rotation", "hidpi", "yuv444", "screen", "serial",
+                                      "source", "suspend", "macInput"};
 inline constexpr Fields macKeys = {"x", "y", "width", "height", "enabled"};
 inline constexpr Fields configKeys = {"monitors", "macbook", "codec", "volume", "outputId", "audio"};
 
 inline QVariantMap publicConfig(const QVariantMap& raw, const QVariantMap& laptop) {
     auto result = select(raw, configKeys);
     QVariantList rows;
-    for (const auto& v : raw["monitors"].toList()) rows.append(select(v.toMap(), monitorKeys));
+    for (const auto& v : raw["monitors"].toList()) {
+        auto row = select(v.toMap(), monitorKeys);
+        if (!row["source"].isValid()) row["source"] = "mac";
+        for (auto k : {"suspend", "macInput"}) if (!row[k].isValid()) row[k] = QString::fromLatin1(k)=="macInput";
+        rows.append(row);
+    }
     result["monitors"] = rows;
     result["macbook"] = select(laptop, macKeys);
     return result;
@@ -65,7 +71,8 @@ inline bool validConfig(const QVariantMap& m) {
     for (const auto& entry : rows) {
         const auto row = entry.toMap();
         const auto role = row["role"].toString();
-        if (!exact(row, monitorKeys) || !text(row["role"], 10) || !validDisplayRole(role) || roles.contains(role) ||
+        if (!exact(row, monitorKeys) || !boolean(row["suspend"]) || !boolean(row["macInput"]) ||
+            !text(row["source"], 7) || (row["source"] != "mac" && row["source"] != "windows") || !text(row["role"], 10) || !validDisplayRole(role) || roles.contains(role) ||
             !text(row["screen"], 512) || !text(row["serial"], 512) ||
             !boolean(row["enabled"]) || !boolean(row["hidpi"]) || !boolean(row["yuv444"]) ||
             !bounded(row["x"], -65535, 65535) || !bounded(row["y"], -65535, 65535) ||

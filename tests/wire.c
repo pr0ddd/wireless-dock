@@ -33,7 +33,7 @@ int main(void) {
     h.type=WD_PANEL;h.track=0;h.size=3000;
     CHECK(wd_pack(b,&h) && wd_unpack(&r,b) && r.type==WD_PANEL);
     h.track=1;CHECK(!wd_pack(b,&h));h.track=0;
-    const int variable[]={WD_START,WD_READY,WD_STATS,WD_PANEL};
+    const int variable[]={WD_START,WD_READY,WD_STATS,WD_PANEL,WD_DESK};
     for(unsigned i=0;i<sizeof(variable)/sizeof(variable[0]);++i){
         h.type=variable[i]; h.flags=0; h.track=0; h.size=WD_MAX_JSON;
         CHECK(wd_pack(b,&h) && wd_unpack(&r,b) && r.size==WD_MAX_JSON);

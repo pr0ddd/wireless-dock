@@ -11,6 +11,9 @@ namespace wd::ui {
 // Construct on the QApplication thread. No secrets go into settings().
 class Panel final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QStringList workspaces READ workspaces NOTIFY draftChanged)
+    Q_PROPERTY(QString workspace READ workspace NOTIFY draftChanged)
+    Q_PROPERTY(QVariantMap controls READ controls NOTIFY controlsChanged)
     Q_PROPERTY(bool remote READ remote CONSTANT)
     Q_PROPERTY(bool remoteAvailable READ remoteAvailable NOTIFY stateChanged)
     Q_PROPERTY(bool remoteLoaded READ remoteLoaded NOTIFY stateChanged)
@@ -40,6 +43,16 @@ public:
     ~Panel() override;
     // Only the active PC profile's display, video and audio settings can cross
     // this boundary. Remote editors wait for an acknowledged snapshot to save.
+    QStringList workspaces() const;
+    QString workspace() const;
+    QVariantMap controls() const;
+    Q_INVOKABLE bool saveWorkspace(QString name, int shortcut);
+    Q_INVOKABLE void removeWorkspace(QString name);
+    Q_INVOKABLE bool loadWorkspace(QString name);
+    Q_INVOKABLE void setControl(QString key, int value);
+    Q_INVOKABLE int workspaceShortcut(QString name) const;
+    Q_INVOKABLE void controlWindows(QString role);
+    Q_INVOKABLE void transferClipboard(bool toWindows);
     bool remote() const;
     bool remoteAvailable() const;
     bool remoteLoaded() const;
@@ -106,6 +119,11 @@ public:
     Q_INVOKABLE void toggle();
 
 Q_SIGNALS:
+    void controlsChanged();
+    void workspacePermissionChanged();
+    void workspacesChanged();
+    void windowsRequested(QString role);
+    void clipboardRequested(bool toWindows);
     void remoteApplyRequested(QVariantMap config);
     void remoteReloadRequested();
     void brightnessRequested(QString role, int percent);

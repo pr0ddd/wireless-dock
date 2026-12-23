@@ -30,6 +30,14 @@ QJsonObject requestedProfile(const QVariantMap& settings){
             track[k]=QJsonValue::fromVariant(screen.value(k));
         track["yuv444"]=screen.value("yuv444",false).toBool();
         track["hidpi"]=screen.value("hidpi",false).toBool();
+        if(screen["source"]=="windows"){
+            profile["workspaceRequest"]=1;
+            profile["viewOnly"]=true;
+            profile["localCursor"]=false;
+            track["native"]=true;
+            track["park"]=screen["suspend"].toBool();
+            track["macInput"]=screen["macInput"].toBool();
+        }
         tracks.append(track);
     }
     profile["tracks"]=tracks;
@@ -55,7 +63,13 @@ QString validateProfile(const QJsonObject& cfg){
             return "Invalid host coordinates";
         for(auto key:{"yuv444","hidpi"})
             if(t.contains(key) && !t[key].isBool()) return "Invalid display quality option";
-        if(t["yuv444"].toBool() && codec!=0 && codec!=2) return "4:4:4 requires HEVC or Auto";
+        for(auto key:{"native","park","macInput"})
+            if(t.contains(key) && !t[key].isBool()) return "Invalid workspace option";
+        if(t["native"].toBool()){
+            if(cfg["workspaceRequest"].toInt()!=1 || !cfg["viewOnly"].toBool())
+                return "Invalid workspace request";
+        }else if(t.contains("park") || t.contains("macInput")) return "Invalid input destination";
+        if(!t["native"].toBool() && t["yuv444"].toBool() && codec!=0 && codec!=2) return "4:4:4 requires HEVC or Auto";
         QRect rect(x,y,w,h);
         for(auto r:taken) if(r.intersects(rect)) return "Overlapping monitors";
         roles.insert(role);
@@ -119,7 +133,7 @@ bool Link::send(int type,const QByteArray& payload,int track,quint64 pts,bool ke
     // Reject invalid caller indices before narrowing. Track 255 is a valid
     // display index; neither -1 nor 256 may wrap onto an existing display.
     if(!open()) return false;
-    if(track<0 || track>=WD_TRACKS || type<WD_HELLO || type>WD_PANEL || payload.size()>WD_MAX_VIDEO){
+    if(track<0 || track>=WD_TRACKS || type<WD_HELLO || type>WD_DESK || payload.size()>WD_MAX_VIDEO){
         end("Invalid WD01 message");
         return false;
     }
