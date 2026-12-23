@@ -24,13 +24,13 @@ class PointerCapture final {
         if(!event || !self.move || localMove(event)) return event;
         const auto dx=CGEventGetDoubleValueField(event,kCGMouseEventDeltaX);
         const auto dy=CGEventGetDoubleValueField(event,kCGMouseEventDeltaY);
-        self.move({dx,dy},type!=kCGEventMouseMoved,CGEventGetTimestamp(event)*1e-9);
+        self.move({dx,dy},type!=kCGEventMouseMoved);
         // Consume the motion. Forwarding a modified event would still
         // deliver a hover to the Dock, even with its location rewritten.
         return nullptr;
     }
 public:
-    std::function<void(QPointF,bool,double)> move;
+    std::function<void(QPointF,bool)> move;
     std::function<void()> cancel;
     PointerCapture()=default;
     PointerCapture(const PointerCapture&)=delete;

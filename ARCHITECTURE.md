@@ -141,7 +141,7 @@ entry, the host integrates motion and withholds clicks and keys. A late
 acknowledgment cannot complete a different turn. An [AppKit control
 panel](mac-host/focus_panel.mm) takes both main and key focus before
 activation, leaving preferences in the background. The Mac hides the
-local pointer and detaches it from the trackpad. The control panel stays
+local pointer at the crossing and detaches it from the trackpad. The panel stays
 on the originating display. For entry from the laptop, no capture stream
 changes. For a streamed origin, the capture worker waits for ScreenCaptureKit
 to confirm cursor exclusion on that stream before the handoff. A failed
@@ -166,22 +166,15 @@ Left or Right can reach a covered application. The agent protects its
 own stream windows from that shortcut.
 
 On return the receiver releases pressed keys and buttons. If the Windows
-pointer still matches the last target, the agent moves it to an exposed
-view-only window and hides it there. Without a stream window it leaves
+pointer still matches the last target, the agent hides it and moves it to
+the nearest exposed stream edge. Without a stream window it leaves
 the native pointer alone. The host restores the local pointer on the
 matching acknowledgment or after 60 ms. Emergency return, loss of focus
 and disconnect release local control immediately. The focus heartbeat
 is independent of the session ping.
 
-### Motion diagnostics
-
-Launch both processes with `--trace-pointer` to log one summary per second
-during Windows control for up to 15 minutes. Compare the host event count
-and longest gap with received packets, position changes and off-target
-counts on the agent during continuous motion. Idle time also creates gaps.
-The release summary compares successive send and receive intervals without
-requiring synchronized clocks. It excludes sender pauses over 80 ms from
-the extra delay calculation. These diagnostics omit coordinates and keys.
+The host records focus acquisition and the agent records a summary on
+release. Neither log includes pointer coordinates or typed keys.
 
 ### Clipboard and files
 

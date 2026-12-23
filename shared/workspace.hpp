@@ -121,31 +121,6 @@ struct Pointer {
         return true;
     }
 };
-// Clock offsets cancel when comparing successive intervals.
-struct MotionStats {
-    qint64 lastTx=0,lastRx=0,txGap=0,rxGap=0,extra=0,inject=0,dispatch=0;
-    int count=0,late=0;
-    void observe(qint64 tx,qint64 rx,qint64 cost,qint64 age){
-        ++count;
-        inject=std::max(inject,cost);
-        dispatch=std::max(dispatch,age);
-        if(lastRx && rx>=lastRx){
-            const auto dt=rx-lastRx;
-            // Exclude pauses between gestures from the cadence figures.
-            if(dt<=80000) rxGap=std::max(rxGap,dt);
-            if(lastTx>0 && tx>=lastTx){
-                const auto sent=tx-lastTx;
-                if(sent<=80000){
-                    txGap=std::max(txGap,sent);
-                    extra=std::max(extra,dt-sent);
-                    if(dt-sent>8000) ++late;
-                }
-            }
-        }
-        lastTx=tx;
-        lastRx=rx;
-    }
-};
 inline bool canPark(const QRect& source,QPoint last,QPoint current){
     return source.contains(current) && current==last;
 }
@@ -162,28 +137,16 @@ struct Crossing { int index=-1; QPoint point; };
 inline QPoint clampPoint(const QRect& r,QPoint p){
     return {std::clamp(p.x(),r.left(),r.right()),std::clamp(p.y(),r.top(),r.bottom())};
 }
-// Keep the physical cursor clear of all Dock positions and hot corners
-// while the remote pointer owns motion. Never use this as a landing point.
-inline QPoint holdPoint(QRect r,QPoint start){
-    const int dx=std::min(224,r.width()/3),dy=std::min(224,r.height()/3);
-    return clampPoint(r.adjusted(dx,dy,-dx,-dy),start);
+// Stay next to the crossing in native desktop pixels. Avoid hot corners
+// and never move a Windows cursor across the middle of a presentation.
+inline QPoint streamBoundary(QRect screen,QPoint from){
+    const auto near=clampPoint(screen,from);
+    auto p=clampPoint(screen.adjusted(1,1,-1,-1),near);
+    if(near.x()==screen.left() || near.x()==screen.right())
+        p.setY(std::clamp(p.y(),screen.top()+8,screen.bottom()-8));
+    else p.setX(std::clamp(p.x(),screen.left()+8,screen.right()-8));
+    return p;
 }
-// The WindowServer may have queued ordinary events before the movement
-// containing our relocation. Remove one matching displacement at most.
-class InitialMotion {
-    QPointF offset;
-    int remaining=0;
-public:
-    void arm(QPointF d){offset=d;remaining=d.manhattanLength()>=64 ? 4 : 0;}
-    QPointF take(QPointF d){
-        if(!remaining) return d;
-        --remaining;
-        const auto difference=d-offset;
-        if(QPointF::dotProduct(difference,difference)*9>=QPointF::dotProduct(offset,offset)) return d;
-        remaining=0;
-        return difference;
-    }
-};
 // A laptop shortcut joins two edges even though they don't touch in the
 // desktop layout. Map both endpoints exactly and keep any horizontal travel
 // beyond the seam. Coordinates stay in the shared layout until handoff.

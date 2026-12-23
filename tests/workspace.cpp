@@ -84,26 +84,6 @@ int main(int argc,char** argv){
     CHECK(originStream(mixed,3)==-1);
     CHECK(cross(tiles,0,{-4,520},{77,0},true).point==QPoint(73,520));
     const auto laptop=tiles[3].actual;
-    InitialMotion entry;
-    entry.arm({224,0});
-    CHECK(entry.take({218,3})==QPointF(-6,3));
-    CHECK(entry.take({218,3})==QPointF(218,3));
-    entry.arm({224,0});
-    CHECK(entry.take({-280,4})==QPointF(-280,4));
-    CHECK(entry.take({1,3})==QPointF(1,3));
-    CHECK(entry.take({222,1})==QPointF(-2,1));
-    CHECK(entry.take({222,1})==QPointF(222,1));
-    entry.arm({224,0});
-    for(int n=0;n<4;++n) CHECK(entry.take({-1,0})==QPointF(-1,0));
-    CHECK(entry.take({224,0})==QPointF(224,0));
-    entry.arm({-224,90});
-    CHECK(entry.take({-224,90}).isNull());
-    for(auto display:{laptop,rect(right),rect(left),rect(center)}){
-        const auto inside=display.adjusted(200,200,-200,-200);
-        CHECK(inside.contains(holdPoint(display,display.topLeft())));
-        CHECK(inside.contains(holdPoint(display,display.bottomRight())));
-        CHECK(holdPoint(display,display.center())==display.center());
-    }
     const auto win=tiles[0].logical;
     for(int y=0;y<laptop.height();++y){
         const auto there=sideLanding(laptop,win,{-1,y},-1);
@@ -150,19 +130,16 @@ int main(int argc,char** argv){
     CHECK(canPark(win,{-31,65},{-31,65}));
     CHECK(!canPark(win,{-31,65},{-30,65}));
     CHECK(!canPark(win,{30,65},{30,65}));
+    CHECK(streamBoundary(rect(center),{-1,633})==QPoint(1,633));
+    CHECK(streamBoundary(rect(center),{1920,-10})==QPoint(1918,8));
+    CHECK(streamBoundary(win,{20,540})==QPoint(-2,540));
+    CHECK(streamBoundary(rect(center),{650,1100})==QPoint(650,1078));
     CHECK(windowShortcut(0x25,false,true,true,false));
     CHECK(windowShortcut(0x27,false,true,true,false));
     CHECK(windowShortcut(9,true,false,false,false));
     CHECK(!windowShortcut(0x25,false,true,false,false));
     CHECK(!windowShortcut('C',false,false,false,true));
     CHECK(!windowShortcut('A',false,true,true,false));
-    MotionStats timing;
-    timing.observe(1000,500000,111,12);
-    timing.observe(9000,509000,201,31);
-    timing.observe(17000,534000,138,20);
-    timing.observe(300000,817000,110,15);
-    CHECK(timing.count==4 && timing.txGap==8000 && timing.rxGap==25000);
-    CHECK(timing.late==1 && timing.extra==17000 && timing.inject==201 && timing.dispatch==31);
     for(const int start:{0,-1920,-3840}){
         for(int x=start;x<start+5760;++x){
             int unit=normalized(x,start,5760);

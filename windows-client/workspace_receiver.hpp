@@ -25,24 +25,7 @@ class Receiver final:public QObject {
     QElapsedTimer duration;
     int moves=0;
     bool nativeVisible=false;
-    MotionStats timing;
-    QElapsedTimer traceClock;
-    qint64 lastReport=0,lastPacket=0,maxGap=0;
-    int lastMoves=0,lastCount=0,repeats=0,misses=0;
-    void reportMotion(){
-        if(!traceClock.isValid() || traceClock.elapsed()>900000 || !diagnostics) return;
-        const auto now=nowUs();
-        if(now-lastReport<1000000) return;
-        CURSORINFO ci{sizeof(CURSORINFO)};
-        const bool visible=GetCursorInfo(&ci) && (ci.flags&CURSOR_SHOWING) && ci.hCursor;
-        diagnostics(QString("Motion ms=%1 packets=%2 moved=%3 same=%4 offTarget=%5 maxGapMs=%6 quietMs=%7 visible=%8")
-            .arg((now-lastReport)/1000).arg(timing.count-lastCount).arg(moves-lastMoves)
-            .arg(repeats).arg(misses).arg(maxGap/1000).arg((now-lastPacket)/1000).arg(visible));
-        lastReport=now;lastMoves=moves;lastCount=timing.count;
-        repeats=misses=0;maxGap=0;
-    }
     std::optional<QPoint> lastTarget;
-    int pointerGeneration=0;
     qint64 turn=0;
     QHash<QString,QPointer<QScreen>> screens;
     QSet<int> held,buttons;
@@ -82,47 +65,47 @@ class Receiver final:public QObject {
         POINT current{};
         if(!lastTarget || !GetCursorPos(&current) ||
            !canPark(physical(screens.value(active)),*lastTarget,QPoint(current.x,current.y))) return false;
+        HWND target=nullptr;
+        qint64 nearest=std::numeric_limits<qint64>::max();
+        POINT p{};
         for(int i=0;i<client.screenCount();++i){
             auto* window=client.streamWindow(i);
             if(!window || !window->isExposed() || window->visibility()!=QWindow::FullScreen) continue;
             const auto hwnd=reinterpret_cast<HWND>(window->winId());
             RECT r{};
-            if(!hwnd || !GetClientRect(hwnd,&r)) continue;
-            POINT p{r.right/2,r.bottom/2};
-            if(!ClientToScreen(hwnd,&p) || WindowFromPoint(p)!=hwnd) continue;
-            if(!SetCursorPos(p.x,p.y) || !GetCursorPos(&current) || WindowFromPoint(current)!=hwnd) return false;
-            SetCursor(nullptr);
-            // Qt can reapply its blank cursor after WM_SETCURSOR. Only
-            // clear it again if we still own this very pixel and window.
-            for(int delay:{32,160,900}){
-                QTimer::singleShot(delay,this,[this,g=pointerGeneration,hwnd,p,delay,owned=QPointer<QWindow>(window)]{
-                    POINT at{};
-                    if(g!=pointerGeneration || !active.isEmpty() || !owned || !owned->isExposed() ||
-                       !GetCursorPos(&at) || at.x!=p.x || at.y!=p.y || WindowFromPoint(at)!=hwnd) return;
-                    SetCursor(nullptr);
-                    CURSORINFO ci{sizeof(CURSORINFO)};
-                    if(delay==160 && diagnostics && GetCursorInfo(&ci))
-                        diagnostics(QString("Windows pointer after return visible=%1").arg(bool(ci.flags&CURSOR_SHOWING) && ci.hCursor));
-                });
-            }
-            return true;
+            if(!hwnd || !GetClientRect(hwnd,&r) || r.right<20 || r.bottom<20) continue;
+            POINT offset{};
+            if(!ClientToScreen(hwnd,&offset)) continue;
+            const QRect screen(offset.x,offset.y,r.right,r.bottom);
+            if(screen.contains(*lastTarget)) continue;
+            const auto candidate=streamBoundary(screen,*lastTarget);
+            const auto d=candidate-*lastTarget;
+            const qint64 distance=qint64(d.x())*d.x()+qint64(d.y())*d.y();
+            const POINT pos{candidate.x(),candidate.y()};
+            if(distance>=nearest || WindowFromPoint(pos)!=hwnd) continue;
+            nearest=distance;target=hwnd;p=pos;
         }
-        return false;
+        if(!target || !GetCursorPos(&current) || QPoint(current.x,current.y)!=*lastTarget ||
+           WindowFromPoint(p)!=target) return false;
+        // Clear our cursor before the handoff so the compositor cannot
+        // show an arrow at the destination before WM_SETCURSOR arrives.
+        const auto previousCursor=SetCursor(nullptr);
+        if(!SetCursorPos(p.x,p.y) || !GetCursorPos(&current) || WindowFromPoint(current)!=target){
+            SetCursor(previousCursor);
+            return false;
+        }
+        SetCursor(nullptr);
+        return true;
     }
     void release(bool park=false){
         watchdog.stop();
-        ++pointerGeneration;
         for(int b:std::as_const(buttons)) button(b,false);
         for(int k:std::as_const(held)) key(k,false);
         const bool parked=park && !active.isEmpty() && parkPointer();
-        if(!active.isEmpty() && diagnostics){
-            diagnostics(QString("Windows control %1 ms moves=%2 native=%3 parked=%4 packets=%5 "
-                                "peakUs dispatch=%6 sendGap=%7 receiveGap=%8 extra=%9 inject=%10 late=%11")
-                        .arg(duration.isValid()?duration.elapsed():0).arg(moves).arg(nativeVisible).arg(parked)
-                        .arg(timing.count).arg(timing.dispatch).arg(timing.txGap).arg(timing.rxGap)
-                        .arg(timing.extra).arg(timing.inject).arg(timing.late));
-        }
-        moves=0;nativeVisible=false;lastTarget.reset();timing={};
+        if(!active.isEmpty() && diagnostics)
+            diagnostics(QString("Windows control %1 ms moves=%2 native=%3 parked=%4")
+                        .arg(duration.elapsed()).arg(moves).arg(nativeVisible).arg(parked));
+        moves=0;nativeVisible=false;lastTarget.reset();
         held.clear();buttons.clear();active.clear();
     }
     void abortInput(){
@@ -185,8 +168,6 @@ class Receiver final:public QObject {
         // Generate a genuine mouse move in the same input queue as clicks.
         if(SendInput(1,&e,sizeof(e))!=1 || !GetCursorPos(&after)) return false;
         if(!r.contains(after.x,after.y)) return false;
-        if(lastTarget && *lastTarget==QPoint(px,py)) ++repeats;
-        if(after.x!=px || after.y!=py) ++misses;
         lastTarget=QPoint(px,py);
         if(before.x!=after.x || before.y!=after.y) ++moves;
         if(!nativeVisible) checkCursor();
@@ -223,8 +204,6 @@ class Receiver final:public QObject {
             bool first=active.isEmpty();
             release();
             duration.restart();
-            lastReport=lastPacket=nowUs();
-            lastMoves=lastCount=repeats=misses=0;maxGap=0;
             active=m["role"].toString();
             if(!screens.value(active) || !position(m)) return abortInput();
             if(first) exchange.baseline();
@@ -237,10 +216,7 @@ class Receiver final:public QObject {
         watchdog.start(1800);
         if(op=="keep"){client.sendDesk({{"op","alive"},{"role",active},{"turn",turn}});return;}
         if(op=="move"){
-            const auto start=nowUs();
-            maxGap=std::max(maxGap,start-lastPacket);lastPacket=start;
-            if(!position(m)) return abortInput();
-            timing.observe(m["sentUs"].toInteger(),start,nowUs()-start,m["ageUs"].toInteger());
+            if(!position(m)) abortInput();
             return;
         }
         if(op=="key"){
@@ -284,7 +260,6 @@ class Receiver final:public QObject {
 public:
     std::function<void(QString)> diagnostics;
     Receiver(Client& c,ui::Panel& p):client(c),panel(p),exchange([this](auto m){return client.sendDesk(m);}),shelf(exchange,"Mac"){
-        if(QCoreApplication::arguments().contains("--trace-pointer")) traceClock.start();
         exchange.clipboardRevision=[]{return quint64(GetClipboardSequenceNumber());};
         watchdog.setSingleShot(true);
         connect(&watchdog,&QTimer::timeout,this,[this]{abortInput();});
@@ -299,7 +274,6 @@ public:
                 const auto r=physical(screen);
                 if(r.isEmpty()) return abortInput();
                 if(!nativeVisible) checkCursor();
-                reportMotion();
             }
             if(!exchange.available()) return;
             shelf.updateDrag((GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0,currentScreen());

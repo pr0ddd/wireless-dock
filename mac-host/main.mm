@@ -199,15 +199,6 @@ int main(int argc,char** argv){
             editor.setControl("clipboard",1);editor.setControl("files",1);editor.setControl("switchKey",1);
         }
         Workspace workspace(host,editor,menu);
-        QTimer motionLog;
-        if(app.arguments().contains("--trace-pointer")){
-            QObject::connect(&motionLog,&QTimer::timeout,&menu,[&workspace,trace]{
-                const auto stats=workspace.motionStatus();
-                if(!stats.isEmpty()) trace(stats);
-            });
-            motionLog.start(1000);
-            QTimer::singleShot(900000,&motionLog,&QTimer::stop);
-        }
         MacPanel dashboard(editor,[&](const QJsonObject& m){return host.sendPanel(m);});
         QObject::connect(&host,&Host::panelAvailable,&dashboard,&MacPanel::available);
         QObject::connect(&host,&Host::panelMessage,&dashboard,&MacPanel::receive);

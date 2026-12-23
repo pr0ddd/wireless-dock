@@ -33,10 +33,7 @@ struct Workspace::Impl : QObject {
     Pointer pointer;
     int holding=-1;
     bool awaitingStream=false;
-    int motionCount=0,early=0;
-    qint64 lastMotion=0,gap=0;
     bool pendingMotion=false;
-    QString landingStatus;
     QPoint last,back;
     int previous=-1;
     bool enabled=false,jumps=true;
@@ -64,7 +61,7 @@ struct Workspace::Impl : QObject {
         connect(&host,&Host::deskMessage,this,[this](const QJsonObject& m){receive(m);});
         connect(&host,&Host::streamCursorHidden,this,[this](qint64 turn,bool applied){
             if(turn!=pointer.turn || !awaitingStream || pointer.local() || pointer.returning()) return;
-            if(!applied || !focus.park()){
+            if(!applied){
                 panel.setStatus("Could not hide the stream cursor");
                 return leave({},false);
             }
@@ -183,7 +180,7 @@ struct Workspace::Impl : QObject {
             if(!enabled && std::any_of(tiles.cbegin(),tiles.cend(),[](const auto& t){return t.input && t.native;}))
                 panel.setStatus("Allow Windows control in the PC tray");
         }else if(op=="returned"){
-            finishReturn(m["turn"].toInteger(),true);
+            finishReturn(m["turn"].toInteger());
         }else if(op=="leave"){
             if(!m.contains("turn") || m["turn"].toInteger()==pointer.turn) leave({},false);
         }else if(op=="entered" || op=="alive"){
@@ -201,13 +198,11 @@ struct Workspace::Impl : QObject {
     void warp(QPoint where){
         previous=-1;QCursor::setPos(where);
     }
-    void finishReturn(qint64 turn,bool acknowledged=false){
+    void finishReturn(qint64 turn){
         if(!pointer.finish(turn)) return;
         const auto target=pointer.position;
         previous=-1;
         focus.hide(target);
-        const bool reached=(QCursor::pos()-target).manhattanLength()<=2;
-        landingStatus=QString("Return aligned=%1 acknowledged=%2").arg(reached).arg(acknowledged);
         if(holding>=0) host.setStreamCursor(holding,true,turn);
         holding=-1;
     }
@@ -226,12 +221,8 @@ struct Workspace::Impl : QObject {
         QTimer::singleShot(60,this,[this,turn]{finishReturn(turn);});
     }
     void sendMotion(){
-        const auto sent=nowUs();
-        if(lastMotion) gap=std::max(gap,sent-lastMotion);
-        lastMotion=sent;
-        ++motionCount;
         pendingMotion=false;
-        send({{"op","move"},{"sentUs",sent},{"ageUs",focus.eventAgeUs()}});
+        send({{"op","move"}});
     }
     void send(QJsonObject m){
         if(pointer.local() || pointer.returning() || awaitingStream) return;
@@ -269,7 +260,6 @@ struct Workspace::Impl : QObject {
             }
             RegisterEventHotKey(kVK_Escape,controlKey|optionKey,{signature,10},GetApplicationEventTarget(),0,&rescue);
             hadKey=focus.key();
-            lastMotion=gap=motionCount=early=0;
         }
         pointer.enter(origin,target,clampPoint(t.logical,pos));
         pendingMotion=false;focus.rename(t.role);
@@ -279,7 +269,6 @@ struct Workspace::Impl : QObject {
             host.setStreamCursor(holding,false,pointer.turn);
             return;
         }
-        if(first && !focus.park()) return leave({},false);
         beginControl(first);
     }
     void beginControl(bool first){
@@ -301,7 +290,7 @@ struct Workspace::Impl : QObject {
         const auto dest=pointer.position+delta;
         if(!pointer.ready()){
             pointer.position=clampPoint(a,dest);
-            pendingMotion=true;++early;return;
+            pendingMotion=true;return;
         }
         if(!dragging){
             const auto& origin=tiles[pointer.origin];
@@ -361,14 +350,6 @@ struct Workspace::Impl : QObject {
 };
 Workspace::Workspace(Host& h,ui::Panel& p,QMenu& m):d(std::make_unique<Impl>(h,p,m)){}
 Workspace::~Workspace()=default;
-QString Workspace::motionStatus(){
-    auto label=std::exchange(d->landingStatus,QString{});
-    if(d->pointer.local() && label.isEmpty()) return {};
-    const auto stats=QString("Motion %1 sent=%2 preAck=%3 maxGapMs=%4 %5")
-        .arg(d->focus.takeMotionStats()).arg(d->motionCount).arg(d->early).arg(d->gap/1000).arg(label);
-    d->motionCount=d->early=0;d->gap=0;
-    return stats.trimmed();
-}
 QString Workspace::focusStatus() const {
     const auto at=d->at(QCursor::pos());
     const bool parked=at>=0 && at==d->pointer.origin;

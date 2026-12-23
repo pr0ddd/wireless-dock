@@ -13,6 +13,5 @@ public:
     Workspace(Host&,ui::Panel&,QMenu&);
     ~Workspace();
     QString focusStatus() const;
-    QString motionStatus();
 };
 }
