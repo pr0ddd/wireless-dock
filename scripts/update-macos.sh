@@ -41,7 +41,9 @@ if ! [[ "$old" =~ ^[1-9][0-9]{0,3}$ && "$new" =~ ^[1-9][0-9]{0,3}$ && "$new" -gt
 fi
 echo "Verified Wireless Dock Host build $old → $new"
 if $check; then exit 0; fi
-if lsof -t "$installed/Contents/MacOS/WirelessDockHost" >/dev/null; then
+# Spotlight and widgets may hold a read-only descriptor to a stopped app.
+# Only executable mappings count as a running host.
+if lsof -a -d txt -t "$installed/Contents/MacOS/WirelessDockHost" >/dev/null; then
     echo 'Quit Wireless Dock Host before installing the update.' >&2
     exit 1
 fi
