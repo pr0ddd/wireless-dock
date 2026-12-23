@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "focus_panel.hpp"
+#include "pointer_capture.hpp"
 #include "../shared/workspace.hpp"
 #include <QElapsedTimer>
 #include <QHash>
+#include <QSet>
 #include <QCursor>
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -87,17 +89,32 @@ struct FocusPanel::Impl {
     NSTextField* caption;
     WDControlSurface* surface;
     QHash<unsigned,int> pressed;
+    QSet<unsigned> equivalents;
     QElapsedTimer escape;
-    desk::Travel travel;
-    QRect frame;
-    bool opened=false,hidden=false,relative=false;
-    QPointF residual;
-    void releasePointer(){
+    PointerCapture capture;
+    bool opened=false,hidden=false,relative=false,usedCapture=false;
+    bool restoreCoalescing=false;
+    int events=0;
+    qint64 ageUs=0;
+    void releasePointer(std::optional<QPoint> landing={}){
+        capture.stop();
         if(relative){CGAssociateMouseAndMouseCursorPosition(true);relative=false;}
+        if(landing){
+            CGWarpMouseCursorPosition(CGPointMake(landing->x(),landing->y()));
+            CGAssociateMouseAndMouseCursorPosition(true);
+        }
         if(hidden){CGDisplayShowCursor(CGMainDisplayID());hidden=false;}
-        residual={};
+        if(restoreCoalescing){NSEvent.mouseCoalescingEnabled=YES;restoreCoalescing=false;}
+    }
+    void forward(QPointF delta,bool drag,double timestamp){
+        if(!opened || !owner.motion) return;
+        ++events;
+        ageUs=qMax<qint64>(0,qRound64((NSProcessInfo.processInfo.systemUptime-timestamp)*1e6));
+        owner.motion(delta,drag);
     }
     explicit Impl(FocusPanel& p):owner(p){
+        capture.move=[this](QPointF delta,bool drag,double stamp){forward(delta,drag,stamp);};
+        capture.cancel=[this]{if(opened && owner.leave) owner.leave();};
         panel=[[WDControlPanel alloc] initWithContentRect:NSMakeRect(0,0,400,200)
             styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
             backing:NSBackingStoreBuffered defer:NO];
@@ -128,41 +145,11 @@ struct FocusPanel::Impl {
         panel.lostFocus=^{if(opened && owner.leave) owner.leave();};
     }
     ~Impl(){releasePointer();panel.forwardEvent=nil;panel.lostFocus=nil;[panel orderOut:nil];}
-    void recenter(){
-        const auto c=frame.center();
-        CGWarpMouseCursorPosition(CGPointMake(c.x(),c.y()));
-        // A warp is a change of reference, never a movement on the PC.
-        travel.reset(QCursor::pos());
-    }
-    void sample(){
-        if(!opened) return;
-        // The system can restore association during a Space change. If
-        // physical movement resumes, keep the local pointer hidden and use
-        // position samples instead of applying the same delta twice.
-        if(relative){
-            if((QCursor::pos()-travel.anchor).manhattanLength()<6) return;
-            CGAssociateMouseAndMouseCursorPosition(true);
-            relative=false;
-        }
-        const auto point=QCursor::pos();
-        const auto delta=travel.sample(point);
-        if(delta.isNull()) return;
-        if(!frame.adjusted(84,84,-84,-84).contains(point)) recenter();
-        if(owner.motion) owner.motion(delta,NSEvent.pressedMouseButtons!=0);
-    }
     bool handle(NSEvent* e){
         switch(e.type){
         case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:case NSEventTypeOtherMouseDragged:
-            [surface.blank set];
-            if(relative){
-                // Read the event delivered to this panel, not NSApp.currentEvent
-                // after Qt has queued or coalesced an unrelated mouse event.
-                residual+=QPointF(e.deltaX,e.deltaY);
-                const auto delta=residual.toPoint();
-                residual-=delta;
-                if(!delta.isNull() && owner.motion) owner.motion(delta,NSEvent.pressedMouseButtons!=0);
-            }else sample();
+            if(!capture.active()) forward({e.deltaX,e.deltaY},e.type!=NSEventTypeMouseMoved,e.timestamp);
             return true;
         case NSEventTypeLeftMouseDown:case NSEventTypeLeftMouseUp:
         case NSEventTypeRightMouseDown:case NSEventTypeRightMouseUp:
@@ -200,6 +187,17 @@ struct FocusPanel::Impl {
                 default:return false;
                 }
                 down=(e.modifierFlags&flag) && !pressed.contains(code);
+                // AppKit sometimes consumes key-up for Command equivalents.
+                // Do not leave an arrow held on Windows after a window move.
+                if(flag==NSEventModifierFlagCommand && !(e.modifierFlags&flag)){
+                    const auto pending=equivalents;
+                    equivalents.clear();
+                    for(auto key:pending){
+                        const int vk=pressed.take(key);
+                        if(vk && !pressed.values().contains(vk))
+                            owner.input({{"op","key"},{"vk",vk},{"down",false}});
+                    }
+                }
             }
             if(down && code==kVK_Escape && !e.isARepeat){
                 const auto combo=NSEventModifierFlagControl|NSEventModifierFlagOption;
@@ -210,6 +208,8 @@ struct FocusPanel::Impl {
             }
             const auto vk=down ? virtualKey(code,owner.options) : pressed.take(code);
             if(!vk) return true;
+            if(e.type==NSEventTypeKeyDown && (e.modifierFlags&NSEventModifierFlagCommand)) equivalents.insert(code);
+            if(!down) equivalents.remove(code);
             if(down) pressed.insert(code,vk);
             if(down || !pressed.values().contains(vk)) owner.input({{"op","key"},{"vk",vk},{"down",down}});
             return true;
@@ -221,9 +221,8 @@ struct FocusPanel::Impl {
 
 FocusPanel::FocusPanel():d(std::make_unique<Impl>(*this)){}
 FocusPanel::~FocusPanel()=default;
-void FocusPanel::show(QRect where,QString role){
+bool FocusPanel::show(QRect where,QString role){
     const auto top=NSMaxY(NSScreen.screens.firstObject.frame);
-    d->frame=where;
     [d->panel setFrame:NSMakeRect(where.left(),top-where.y()-where.height(),where.width(),where.height()) display:NO];
     d->caption.frame=NSMakeRect((where.width()-300)/2.,where.height()-76,300,26);
     rename(role);
@@ -231,24 +230,38 @@ void FocusPanel::show(QRect where,QString role){
     [d->panel orderFrontRegardless];
     [d->panel makeKeyWindow];
     [d->surface.blank set];
-    d->recenter();
     d->hidden=CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
-    d->relative=CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess;
+    d->restoreCoalescing=NSEvent.isMouseCoalescingEnabled;
+    if(d->restoreCoalescing) NSEvent.mouseCoalescingEnabled=NO;
+    d->events=0;d->ageUs=0;
+    const auto anchor=desk::clampPoint(where.adjusted(16,16,-16,-16),QCursor::pos());
+    d->usedCapture=d->capture.start(anchor);
+    if(!d->usedCapture)
+        d->relative=CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess;
+    if(!d->hidden || !d->panel.isKeyWindow || (!d->capture.active() && !d->relative)){
+        hide();
+        return false;
+    }
     d->opened=true;
+    return true;
 }
 void FocusPanel::rename(QString role){
     d->caption.stringValue=[NSString stringWithFormat:@"Windows · %@     ⌃⌥ Esc  ·  Return to Mac",role.toNSString()];
 }
-void FocusPanel::hide(){
+void FocusPanel::hide(std::optional<QPoint> landing){
     d->opened=false;
-    d->releasePointer();
     [d->panel orderOut:nil];
+    d->releasePointer(landing);
     [NSCursor.arrowCursor set];
-    d->pressed.clear();d->escape.invalidate();
+    d->pressed.clear();d->equivalents.clear();d->escape.invalidate();
 }
+QString FocusPanel::takeMotionStats(){
+    return QString("events=%1 exclusive=%2").arg(std::exchange(d->events,0)).arg(d->usedCapture);
+}
+qint64 FocusPanel::eventAgeUs() const {return d->ageUs;}
 bool FocusPanel::hidden() const {return d->hidden;}
 bool FocusPanel::relative() const {return d->relative;}
 bool FocusPanel::key() const {return d->panel.isKeyWindow;}
 bool FocusPanel::activating() const {return !(d->panel.styleMask&NSWindowStyleMaskNonactivatingPanel) || d->panel.canBecomeMainWindow;}
-void FocusPanel::sample(){d->sample();}
+bool FocusPanel::exclusive() const {return d->capture.active();}
 }

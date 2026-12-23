@@ -42,7 +42,8 @@ desktop. The editor follows the displays Windows detects.
    A source change reconnects the media session. **Connect** starts it.
 4. For a trusted PC, enable **Paired Mac → Allow Windows control** once in
    the Windows tray. Enable **Control from Mac** for the selected Windows
-   display. Move across the edge or use **Focus Windows** and click a Windows
+   display. Grant the Mac host **Accessibility** for exclusive pointer
+   control. Move across the edge or use **Focus Windows** and click a Windows
    window to type there. The Mac displays a focus indicator. Return through
    the edge, press Control + Option + Esc or double-tap Esc. The PC can
    release control locally with Ctrl + Alt + F12. Hybrid mode keeps input
@@ -54,16 +55,27 @@ desktop. The editor follows the displays Windows detects.
 
 **Mac input** controls modifier mapping, scrolling and the optional
 Control + Option + W shortcut for switching the source under the pointer.
-Command maps to Ctrl, Option to Alt and Control to the Windows key by
-default. System-reserved shortcuts and elevated windows can intercept input.
+When controlling Windows, Command acts as Win, Option as Alt and Control
+as Ctrl by default. Existing custom mappings take precedence.
+
+| Mac keys | Windows action |
+|---|---|
+| Option + Tab | Switch applications |
+| Command + Shift + ← or → | Move the active window to the next monitor |
+| Control + C or V | Copy or paste |
+
+Use the first two shortcuts to bring a window out from behind a stream.
+Typing stays limited to the selected Windows display. System shortcuts
+and elevated windows can intercept input.
 
 Enable **Allow clipboard and files** for this pairing in the Windows tray.
 The Mac has separate switches for clipboard sync and file drops.
 
 - Copy text or an image after connecting. On entry into Windows the Mac
   sends its changed clipboard. When you return to the Mac the PC sends a
-  clipboard changed during Windows control. Use Command + V to paste. The
-  arrows in **Mac input** also send the current clipboard on demand.
+  clipboard changed during Windows control. Paste with Control + V on Windows
+  or Command + V on macOS. The arrows in **Mac input** also send the
+  current clipboard on demand.
   Plain text and PNG are supported up to 32 MiB, images up to 24 megapixels.
   Copying files uses the drop target instead. Clipboard contents may be
   private. Disable sync before copying sensitive information.

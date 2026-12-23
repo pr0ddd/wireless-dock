@@ -5,6 +5,7 @@
 #include <QVariantMap>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace wd {
 class FocusPanel {
@@ -13,17 +14,19 @@ class FocusPanel {
 public:
     FocusPanel();
     ~FocusPanel();
-    void show(QRect where,QString role);
+    bool show(QRect where,QString role);
     void rename(QString role);
-    void hide();
+    void hide(std::optional<QPoint> landing={});
+    QString takeMotionStats();
+    qint64 eventAgeUs() const;
     bool key() const;
     bool activating() const;
     bool hidden() const;
     bool relative() const;
-    void sample();
+    bool exclusive() const;
     QVariantMap options;
     std::function<void()> leave;
-    std::function<void(QPoint,bool)> motion;
+    std::function<void(QPointF,bool)> motion;
     std::function<void(QJsonObject)> input;
 };
 }

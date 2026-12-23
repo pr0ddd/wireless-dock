@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QDebug>
 #include <optional>
+#include <utility>
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
@@ -28,10 +29,15 @@ struct Workspace::Impl : QObject {
     FocusPanel focus;
     QVector<Tile> tiles;
     QTimer poll,keep;
-    QElapsedTimer wait,sinceWarp;
-    QPoint last,cursor,back;
-    int previous=-1,active=-1,originIndex=-1;
-    bool enabled=false,ready=false,jumps=true;
+    QElapsedTimer wait;
+    Pointer pointer;
+    int motionCount=0,early=0;
+    qint64 lastMotion=0,gap=0;
+    bool pendingMotion=false;
+    QString landingStatus;
+    QPoint last,back;
+    int previous=-1;
+    bool enabled=false,jumps=true;
     bool hadKey=false;
     QList<EventHotKeyRef> keys;
     QHash<int,QString> shortcuts;
@@ -42,13 +48,13 @@ struct Workspace::Impl : QObject {
         poll.setTimerType(Qt::PreciseTimer);
         connect(&poll,&QTimer::timeout,this,[this]{tick();});
         connect(&keep,&QTimer::timeout,this,[this]{
-            if(active<0) return;
+            if(pointer.local() || pointer.returning()) return;
             hadKey|=focus.key();
             if((hadKey && !focus.key()) || wait.elapsed()>2000) return leave();
             send({{"op","keep"}});
         });
         focus.leave=[this]{leave();};
-        focus.input=[this](auto m){if(ready) send(m);};
+        focus.input=[this](auto m){if(pointer.ready()) send(m);};
         focus.motion=[this](auto d,bool drag){move(d,drag);};
         exchange.clipboardRevision=[]{return quint64(NSPasteboard.generalPasteboard.changeCount);};
         exchange.notify=[this](QString s){shelf.message(s,QGuiApplication::primaryScreen()->geometry());};
@@ -139,7 +145,7 @@ struct Workspace::Impl : QObject {
         if(n==10){leave();return;}
         if(!shortcuts.contains(n)) return;
         if(n) return apply(shortcuts[n]);
-        if(active>=0) return toggle(tiles[active].role);
+        if(!pointer.local()) return toggle(tiles[pointer.display].role);
         auto p=QCursor::pos();
         for(auto& screen:host.activeScreens()){
             const auto& d=screen.spec;
@@ -165,9 +171,16 @@ struct Workspace::Impl : QObject {
             exchange.enable(share && focus.options["clipboard"].toBool(),share && focus.options["files"].toBool());
             if(!enabled && std::any_of(tiles.cbegin(),tiles.cend(),[](const auto& t){return t.input && t.native;}))
                 panel.setStatus("Allow Windows control in the PC tray");
-        }else if(op=="leave") leave({},false);
-        else if((op=="entered" || op=="alive") && active>=0 && m["role"]==tiles[active].role){
-            wait.restart();ready=true;
+        }else if(op=="returned"){
+            finishReturn(m["turn"].toInteger(),true);
+        }else if(op=="leave"){
+            if(!m.contains("turn") || m["turn"].toInteger()==pointer.turn) leave({},false);
+        }else if(op=="entered" || op=="alive"){
+            if(pointer.local() || pointer.returning() || m["role"]!=tiles[pointer.display].role) return;
+            const auto turn=m["turn"].toInteger(pointer.turn);
+            if(turn!=pointer.turn) return;
+            wait.restart();
+            if(op=="entered" && pointer.confirm(turn) && pendingMotion) sendMotion();
         }else if(enabled) exchange.receive(m);
     }
     int at(QPoint p) const {
@@ -175,28 +188,50 @@ struct Workspace::Impl : QObject {
         return -1;
     }
     void warp(QPoint where){
-        previous=-1;sinceWarp.restart();QCursor::setPos(where);
+        previous=-1;QCursor::setPos(where);
+    }
+    void finishReturn(qint64 turn,bool acknowledged=false){
+        if(!pointer.finish(turn)) return;
+        const auto target=pointer.position;
+        previous=-1;
+        focus.hide(target);
+        const bool reached=(QCursor::pos()-target).manhattanLength()<=2;
+        landingStatus=QString("Return aligned=%1 acknowledged=%2").arg(reached).arg(acknowledged);
+        host.showStreamCursor(true);
     }
     void leave(std::optional<QPoint> landing={},bool copy=true){
-        if(active<0) return;
-        active=-1;ready=false;keep.stop();
+        if(pointer.local()) return;
+        if(pointer.returning()) return finishReturn(pointer.turn);
+        pendingMotion=false;keep.stop();
         if(rescue){UnregisterEventHotKey(rescue);rescue=nullptr;}
-        host.sendDesk({{"op","leave"},{"copy",copy}});
-        focus.hide();
-        host.showStreamCursor(true);
-        warp(landing.value_or(back));
+        const auto turn=pointer.turn;
+        pointer.requestReturn(landing.value_or(back));
+        const bool sent=host.sendDesk({{"op","leave"},{"turn",turn},{"copy",copy}});
+        // Complete normal crossings only after Windows has parked its
+        // pointer. Always release locally on an emergency or a lost peer.
+        if(!landing || !sent) return finishReturn(turn);
+        QTimer::singleShot(60,this,[this,turn]{finishReturn(turn);});
+    }
+    void sendMotion(){
+        const auto sent=nowUs();
+        if(lastMotion) gap=std::max(gap,sent-lastMotion);
+        lastMotion=sent;
+        ++motionCount;
+        pendingMotion=false;
+        send({{"op","move"},{"sentUs",sent},{"ageUs",focus.eventAgeUs()}});
     }
     void send(QJsonObject m){
-        if(active<0) return;
-        const auto& t=tiles[active];
+        if(pointer.local() || pointer.returning()) return;
+        const auto& t=tiles[pointer.display];
         auto r=t.logical;
         m["role"]=t.role;
-        m["x"]=qRound(65535.*(cursor.x()-r.left())/(r.width()-1));
-        m["y"]=qRound(65535.*(cursor.y()-r.top())/(r.height()-1));
+        m["turn"]=pointer.turn;
+        m["x"]=qRound(65535.*(pointer.position.x()-r.left())/(r.width()-1));
+        m["y"]=qRound(65535.*(pointer.position.y()-r.top())/(r.height()-1));
         if(!host.sendDesk(m)) leave({},false);
     }
     void manual(const QString& role){
-        if(active>=0 || !enabled) return;
+        if(!pointer.local() || !enabled) return;
         for(int i=0;i<tiles.size();++i){
             if(tiles[i].role!=role || !tiles[i].input || !tiles[i].native) continue;
             const int src=at(QCursor::pos());
@@ -209,46 +244,66 @@ struct Workspace::Impl : QObject {
     void enter(int target,QPoint pos,int origin,QPoint returnPoint){
         const auto& t=tiles[target];
         if(!enabled || !t.native || !t.input || origin<0) return;
-        if(active<0){
-            originIndex=origin;
+        const bool first=pointer.local();
+        if(first){
             const auto r=tiles[origin].actual;
             back=clampPoint(r.adjusted(12,12,-12,-12),returnPoint);
             shelf.hide();
             host.showStreamCursor(false);
-            focus.show(r,t.role);
+            if(!focus.show(r,t.role)){
+                host.showStreamCursor(true);previous=-1;
+                return;
+            }
             RegisterEventHotKey(kVK_Escape,controlKey|optionKey,{signature,10},GetApplicationEventTarget(),0,&rescue);
             hadKey=focus.key();
-            exchange.pushClipboard();
+            lastMotion=gap=motionCount=early=0;
         }
-        active=target;cursor=clampPoint(t.logical.adjusted(20,12,-20,-12),pos);ready=false;focus.rename(t.role);
+        pointer.enter(origin,target,clampPoint(t.logical,pos));
+        pendingMotion=false;focus.rename(t.role);
         wait.restart();keep.start(400);
         send({{"op","enter"}});
+        if(first && !pointer.local()) exchange.pushClipboard();
     }
-    void move(QPoint delta,bool dragging){
-        if(active<0 || !ready) return;
-        const auto a=tiles[active].logical;
-        if(!dragging && jumps && originIndex>=0 && tiles[originIndex].role=="macbook"){
-            const auto laptop=tiles[originIndex].logical;
-            const auto x=cursor.x()+delta.x();
-            if((x>a.right() && a.right()<laptop.left()) || (x<a.left() && a.left()>laptop.right()))
-                return leave();
+    void move(QPointF motion,bool dragging){
+        if(pointer.local()) return;
+        const auto delta=pointer.delta(motion);
+        if(delta.isNull()) return;
+        if(pointer.returning()){
+            const auto target=at(pointer.position);
+            if(target>=0) pointer.position=clampPoint(tiles[target].actual,pointer.position+delta);
+            return;
         }
-        auto next=cross(tiles,active,cursor,delta,jumps);
-        if(!dragging && next.index>=0){
-            const auto& tile=tiles[next.index];
-            if(!tile.native) return leave(next.point-tile.logical.topLeft()+tile.actual.topLeft());
-            if(tile.input) return enter(next.index,next.point,active,back);
+        const auto i=pointer.display;
+        const auto a=tiles[i].logical;
+        const auto dest=pointer.position+delta;
+        if(!pointer.ready()){
+            pointer.position=clampPoint(a,dest);
+            pendingMotion=true;++early;return;
         }
-        cursor=clampPoint(tiles[active].logical,cursor+delta);
-        send({{"op","move"}});
+        if(!dragging){
+            const auto& origin=tiles[pointer.origin];
+            const int direction=dest.x()>a.right() ? 1 : dest.x()<a.left() ? -1 : 0;
+            if(jumps && origin.role=="macbook" &&
+                ((direction>0 && a.right()<origin.logical.left()) ||
+                 (direction<0 && a.left()>origin.logical.right())))
+                return leave(sideLanding(a,origin.actual,dest,direction));
+            const auto next=cross(tiles,i,pointer.position,delta,jumps);
+            if(next.index>=0){
+                const auto& tile=tiles[next.index];
+                if(!tile.native) return leave(next.point-tile.logical.topLeft()+tile.actual.topLeft());
+                if(tile.input) return enter(next.index,next.point,i,back);
+            }
+        }
+        pointer.position=clampPoint(a,dest);
+        sendMotion();
     }
     void tick(){
-        if(active>=0){focus.sample();return;}
+        if(!pointer.local()) return;
         auto p=QCursor::pos();
         const int index=at(p);
         const bool held=CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft);
         shelf.updateDrag(held,index>=0 && !tiles[index].native ? tiles[index].actual : QRect());
-        if(index<0 || held || (sinceWarp.isValid() && sinceWarp.elapsed()<130)){
+        if(index<0 || held){
             previous=-1;return;
         }
         const int origin=previous;
@@ -263,9 +318,9 @@ struct Workspace::Impl : QObject {
             if(src<0 || tiles[src].native) return;
             if(enabled && tiles[index].input)
                 return enter(index,p-tiles[index].actual.topLeft()+tiles[index].logical.topLeft(),src,prior);
-            return warp(tiles[src].actual.center());
+            return warp(clampPoint(tiles[src].actual.adjusted(4,4,-4,-4),origin==src ? prior : p));
         }
-        if(origin<0 || tiles[origin].native || delta.isNull()) return;
+        if(origin<0 || tiles[origin].native || origin!=index) return;
         auto a=tiles[origin];
         auto end=p-a.actual.topLeft()+a.logical.topLeft();
         QPoint extra;
@@ -278,13 +333,21 @@ struct Workspace::Impl : QObject {
         if(next.index<0) return;
         const auto& t=tiles[next.index];
         if(t.native) enter(next.index,next.point,origin,prior);
-        else if(origin==index) warp(next.point-t.logical.topLeft()+t.actual.topLeft());
+        else warp(next.point-t.logical.topLeft()+t.actual.topLeft());
     }
 };
 Workspace::Workspace(Host& h,ui::Panel& p,QMenu& m):d(std::make_unique<Impl>(h,p,m)){}
 Workspace::~Workspace()=default;
+QString Workspace::motionStatus(){
+    auto label=std::exchange(d->landingStatus,QString{});
+    if(d->pointer.local() && label.isEmpty()) return {};
+    const auto stats=QString("Motion %1 sent=%2 preAck=%3 maxGapMs=%4 %5")
+        .arg(d->focus.takeMotionStats()).arg(d->motionCount).arg(d->early).arg(d->gap/1000).arg(label);
+    d->motionCount=d->early=0;d->gap=0;
+    return stats.trimmed();
+}
 QString Workspace::focusStatus() const {
-    return QString("Windows focus acknowledged · key=%1 hidden=%2 relative=%3")
-        .arg(d->focus.key()).arg(d->focus.hidden()).arg(d->focus.relative());
+    return QString("Windows focus acknowledged · key=%1 hidden=%2 relative=%3 exclusive=%4")
+        .arg(d->focus.key()).arg(d->focus.hidden()).arg(d->focus.relative()).arg(d->focus.exclusive());
 }
 }

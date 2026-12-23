@@ -72,6 +72,67 @@ int main(int argc,char** argv){
     CHECK(cross(tiles,3,{1715,1790},{1,0},true).index==2);
     CHECK(cross(tiles,3,{1715,1790},{1,0},false).index<0);
     CHECK(cross(tiles,3,{500,1080},{0,-1},true).index==1);
+    CHECK(cross(tiles,0,{-4,520},{77,0},true).point==QPoint(73,520));
+    const auto laptop=tiles[3].actual;
+    const auto win=tiles[0].logical;
+    for(int y=0;y<laptop.height();++y){
+        const auto there=sideLanding(laptop,win,{-1,y},-1);
+        const auto back=sideLanding(win,laptop,{win.right()+1,there.y()},1);
+        CHECK(there.x()==win.right()-4 && back==QPoint(4,y));
+    }
+    CHECK(sideLanding(win,laptop,{58,1079},1)==QPoint(58,981));
+    CHECK(sideLanding(rect(right),laptop,{1919,-416},-1)==QPoint(1507,0));
+    Pointer pointer;
+    CHECK(pointer.local());
+    pointer.enter(3,0,{-4,440});
+    CHECK(!pointer.local() && !pointer.ready() && pointer.origin==3);
+    const auto turn=pointer.turn;
+    CHECK(!pointer.confirm(turn-1) && pointer.confirm(turn));
+    CHECK(pointer.ready());
+    QPoint travelled;
+    for(int i=0;i<1000;++i) travelled+=pointer.delta({0.25,-0.5});
+    CHECK(travelled==QPoint(250,-500));
+    pointer.requestReturn({1,456});
+    CHECK(!pointer.confirm(turn) && pointer.returning());
+    CHECK(!pointer.finish(turn-1) && pointer.finish(turn));
+    CHECK(pointer.local() && pointer.position==QPoint(1,456));
+    pointer.enter(1,0,{-4,720});
+    CHECK(!pointer.confirm(turn) && !pointer.finish(turn));
+    CHECK(pointer.origin==1 && pointer.confirm(pointer.turn));
+    // Alternate slow edge crossings and large trackpad deltas. A duplicate
+    // return or a delayed entry acknowledgment must never reclaim focus.
+    for(int pass=0;pass<1000;++pass){
+        const auto token=pointer.turn;
+        const auto y=pass%laptop.height();
+        const auto height=sideLanding(laptop,win,{-1,y},-1).y();
+        pointer.position={win.right()-4,height};
+        const int distance=pass%2 ? 1 : 121;
+        while(pointer.position.x()<=win.right())
+            pointer.position+=pointer.delta({double(distance),0});
+        const auto back=sideLanding(win,laptop,pointer.position,1);
+        CHECK(back.y()==y && back.x()==(distance==1 ? 4 : 116));
+        pointer.requestReturn(back);
+        CHECK(!pointer.confirm(token) && pointer.finish(token));
+        pointer.enter(3,0,{-5,height});
+        CHECK(!pointer.finish(token) && !pointer.confirm(token));
+        CHECK(pointer.confirm(pointer.turn) && pointer.ready());
+    }
+    CHECK(canPark(win,{-31,65},{-31,65}));
+    CHECK(!canPark(win,{-31,65},{-30,65}));
+    CHECK(!canPark(win,{30,65},{30,65}));
+    CHECK(windowShortcut(0x25,false,true,true,false));
+    CHECK(windowShortcut(0x27,false,true,true,false));
+    CHECK(windowShortcut(9,true,false,false,false));
+    CHECK(!windowShortcut(0x25,false,true,false,false));
+    CHECK(!windowShortcut('C',false,false,false,true));
+    CHECK(!windowShortcut('A',false,true,true,false));
+    MotionStats timing;
+    timing.observe(1000,500000,111,12);
+    timing.observe(9000,509000,201,31);
+    timing.observe(17000,534000,138,20);
+    timing.observe(300000,817000,110,15);
+    CHECK(timing.count==4 && timing.txGap==8000 && timing.rxGap==25000);
+    CHECK(timing.late==1 && timing.extra==17000 && timing.inject==201 && timing.dispatch==31);
     for(const int start:{0,-1920,-3840}){
         for(int x=start;x<start+5760;++x){
             int unit=normalized(x,start,5760);
@@ -80,12 +141,6 @@ int main(int argc,char** argv){
         CHECK(normalized(start-1,start,5760)==-1 && normalized(start+5760,start,5760)==-1);
     }
     CHECK(normalized(0,0,0)==-1);
-    Travel travel;
-    travel.reset({756,491});
-    CHECK(travel.sample({756,491}).isNull());
-    CHECK(travel.sample({618,480})==QPoint(-138,-11));
-    travel.reset({756,491});
-    CHECK(travel.sample({756,460})==QPoint(0,-31));
     for(QString s:{"..","a/b","a\\b","foo:bar","COM1.dat","NUL"," .","bad.","",".hidden"})
         CHECK(!Exchange::validName(s));
     QTemporaryDir root;

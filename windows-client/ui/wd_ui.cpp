@@ -120,7 +120,7 @@ struct Panel::Impl {
     QSize macSize{1512, 982};
     bool macVisible = true;
     QVariantMap profiles, workspaces;
-    QVariantMap controls{{"cmd",0},{"option",1},{"ctrl",2},{"scroll",0},{"clipboard",0},{"files",0},{"switchKey",0}};
+    QVariantMap controls{{"cmd",2},{"option",1},{"ctrl",0},{"scroll",0},{"clipboard",0},{"files",0},{"switchKey",0}};
     QString profile;
     QVariantMap appearance;
     QVariantMap current;

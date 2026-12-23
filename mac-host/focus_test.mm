@@ -12,7 +12,7 @@ int main(){
             std::fprintf(stderr,"Unexpected initial focus panel state\n");
             return 1;
         }
-        panel.sample();
+        if(panel.exclusive()) return 3;
         panel.hide();
         if(panel.hidden() || panel.relative() || panel.key()) return 2;
     }

@@ -128,22 +128,54 @@ in a connected row. The logical map still drives edge transitions. The
 client verifies explicit workspace support and matching role and source
 fields before enabling interaction. Use matching host and client builds.
 
-A [nonactivating AppKit panel](mac-host/focus_panel.mm) receives local
-keyboard events only while the user is controlling a Windows display.
-Edge entry does not activate the settings application. The host hides
-the local cursor, disables cursor capture on active video streams and
-requests relative movement. If macOS keeps the cursor associated, the
-host samples its movement within the panel and recenters it. Return,
-focus loss and disconnect restore the cursor. The emergency return
-shortcut is registered for the duration of Windows control.
+### Pointer handoff
+
+The [host](mac-host/workspace.mm) tracks one logical position and the entry
+display. The laptop shortcut maps relative height between side edges. It
+preserves the way back to the laptop even if a streamed desktop normally
+shares that edge. Adjacent displays retain the distance travelled past
+their shared edge.
+
+Each handoff uses a new turn number. While waiting for Windows to confirm
+entry, the host integrates motion and withholds clicks and keys. A late
+acknowledgment cannot complete a different turn. A [nonactivating
+panel](mac-host/focus_panel.mm) owns keyboard events without raising
+settings. The Mac hides its local pointer and disables cursor capture
+on its video streams.
+
+With Accessibility enabled the [motion filter](mac-host/pointer_capture.hpp)
+pins the hidden pointer inside the panel. It only handles motion and drag
+events during Windows control. Without the filter the panel requests
+relative motion from macOS. Both paths use event deltas and preserve
+fractional motion. Only one path can feed the pointer during a turn.
+
 The Windows [receiver](windows-client/workspace_receiver.hpp) checks the
-paired identity's local grant, live session, target and active console.
-Absolute SendInput motion addresses the center of the intended pixel
-on the entire Windows virtual desktop. Windows draws its native cursor
-and supplies the hit target for mouse buttons. The receiver releases
-pressed keys and buttons on exit, timeout or disconnect.
-A focus heartbeat is independent of the session ping. The Windows tray can
-revoke control and sharing independently.
+paired grant, live session, target and active console. Absolute SendInput
+motion addresses the center of the intended pixel on the Windows desktop.
+Windows draws its native cursor. Ordinary typing requires the foreground
+window to intersect the controlled display. Alt + Tab and Win + Shift +
+Left or Right can reach a covered application. The agent protects its
+own stream windows from that shortcut.
+
+On return the receiver releases pressed keys and buttons. If the Windows
+pointer still matches the last target, the agent moves it to an exposed
+view-only window and hides it there. Without a stream window it leaves
+the native pointer alone. The host restores the local pointer on the
+matching acknowledgment or after 60 ms. Emergency return, loss of focus
+and disconnect release local control immediately. The focus heartbeat
+is independent of the session ping.
+
+### Motion diagnostics
+
+Launch both processes with `--trace-pointer` to log one summary per second
+during Windows control for up to 15 minutes. Compare the host event count
+and longest gap with received packets, position changes and off-target
+counts on the agent during continuous motion. Idle time also creates gaps.
+The release summary compares successive send and receive intervals without
+requiring synchronized clocks. It excludes sender pauses over 80 ms from
+the extra delay calculation. These diagnostics omit coordinates and keys.
+
+### Clipboard and files
 
 Input and transfers use bounded WD_DESK records on the authenticated
 session connection. The settings connection cannot send desktop input.

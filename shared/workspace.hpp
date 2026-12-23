@@ -79,14 +79,93 @@ inline int normalized(int pixel,int origin,int extent){
     if(extent<=0 || extent>65536 || pixel<origin || qint64(pixel)-origin>=extent) return -1;
     return int(((qint64(pixel)-origin)*65536+32768)/extent);
 }
-struct Travel {
-    QPoint anchor;
-    void reset(QPoint p){anchor=p;}
-    QPoint sample(QPoint p){const auto d=p-anchor;anchor=p;return d;}
+// A single owner, position and ordered exchange for each crossing.
+struct Pointer {
+    enum class Phase { Local, Entering, Remote, Returning };
+    Phase phase=Phase::Local;
+    qint64 turn=0;
+    QPoint position;
+    QPointF residual;
+    int display=-1,origin=-1;
+    bool local() const {return phase==Phase::Local;}
+    bool ready() const {return phase==Phase::Remote;}
+    bool returning() const {return phase==Phase::Returning;}
+    void enter(int from,int to,QPoint start){
+        if(local()){origin=from;residual={};}
+        ++turn;
+        display=to;position=start;phase=Phase::Entering;
+    }
+    bool confirm(qint64 token){
+        if(token!=turn || phase!=Phase::Entering) return false;
+        phase=Phase::Remote;return true;
+    }
+    QPoint delta(QPointF d){
+        residual+=d;
+        const auto whole=residual.toPoint();
+        residual-=whole;
+        return whole;
+    }
+    void requestReturn(QPoint target){
+        position=target;phase=Phase::Returning;
+    }
+    bool finish(qint64 token){
+        if(!returning() || turn!=token) return false;
+        phase=Phase::Local;
+        display=origin=-1;residual={};
+        return true;
+    }
 };
+// Clock offsets cancel when comparing successive intervals.
+struct MotionStats {
+    qint64 lastTx=0,lastRx=0,txGap=0,rxGap=0,extra=0,inject=0,dispatch=0;
+    int count=0,late=0;
+    void observe(qint64 tx,qint64 rx,qint64 cost,qint64 age){
+        ++count;
+        inject=std::max(inject,cost);
+        dispatch=std::max(dispatch,age);
+        if(lastRx && rx>=lastRx){
+            const auto dt=rx-lastRx;
+            // Exclude pauses between gestures from the cadence figures.
+            if(dt<=80000) rxGap=std::max(rxGap,dt);
+            if(lastTx>0 && tx>=lastTx){
+                const auto sent=tx-lastTx;
+                if(sent<=80000){
+                    txGap=std::max(txGap,sent);
+                    extra=std::max(extra,dt-sent);
+                    if(dt-sent>8000) ++late;
+                }
+            }
+        }
+        lastTx=tx;
+        lastRx=rx;
+    }
+};
+inline bool canPark(const QRect& source,QPoint last,QPoint current){
+    return source.contains(current) && current==last;
+}
+// Permit switching to a covered application and moving its window. Keep
+// ordinary typing scoped to the currently controlled Windows display.
+inline bool windowShortcut(int vk,bool alt,bool win,bool shift,bool ctrl){
+    constexpr int tab=9,left=0x25,right=0x27;
+    if(ctrl) return false;
+    if(vk==0x10 || vk==0x12 || vk==0x5b) return true;
+    if(vk==tab) return alt && !win;
+    return (vk==left || vk==right) && win && shift && !alt;
+}
 struct Crossing { int index=-1; QPoint point; };
 inline QPoint clampPoint(const QRect& r,QPoint p){
     return {std::clamp(p.x(),r.left(),r.right()),std::clamp(p.y(),r.top(),r.bottom())};
+}
+// A laptop shortcut joins two edges even though they don't touch in the
+// desktop layout. Map both endpoints exactly and keep any horizontal travel
+// beyond the seam. Coordinates stay in the shared layout until handoff.
+inline QPoint sideLanding(QRect from,QRect to,QPoint dest,int direction){
+    const int height=std::max(1,from.height()-1);
+    const int y=std::clamp(dest.y()-from.top(),0,height);
+    const int excess=direction<0 ? from.left()-dest.x() : dest.x()-from.right();
+    const int inset=std::max(4,excess-1);
+    return clampPoint(to,{direction<0 ? to.right()-inset : to.left()+inset,
+                          to.top()+int((qint64(y)*(to.height()-1)+height/2)/height)});
 }
 // Source and destination can have different heights. Map shared edges
 // directly. The laptop also has shortcuts to the outer sides of the desk.
@@ -103,7 +182,9 @@ inline Crossing cross(const QVector<Tile>& tiles,int from,QPoint point,QPoint de
         if(step.isNull()) continue;
         for(int i=0;i<tiles.size();++i){
             if(i==from || !tiles[i].logical.contains(end+step)) continue;
-            return {i,clampPoint(tiles[i].logical,end+step*4)};
+            const auto target=tiles[i].logical;
+            const int beyond=step.x() ? std::abs(dest.x()-end.x()) : std::abs(dest.y()-end.y());
+            return {i,clampPoint(target,end+step*std::max(4,beyond))};
         }
     }
     if(jumps && dx && t.role=="macbook"){
@@ -116,8 +197,7 @@ inline Crossing cross(const QVector<Tile>& tiles,int from,QPoint point,QPoint de
         }
         if(target>=0){
             auto r=tiles[target].logical;
-            const int y=r.top()+int(qint64(end.y()-a.top())*r.height()/a.height());
-            return {target,{dx>0 ? r.left()+4 : r.right()-4,y}};
+            return {target,sideLanding(a,r,dest,dx)};
         }
     }
     return {};
