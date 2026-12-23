@@ -45,6 +45,7 @@ int main(int argc,char** argv){
         [NSApplication sharedApplication];
         auto local=wd::PointerCapture::newLocalMove({123,456});
         if(!local || !wd::PointerCapture::localMove(local) ||
+           !CGPointEqualToPoint(CGEventGetLocation(local),CGPointMake(123,456)) ||
            CGEventGetDoubleValueField(local,kCGMouseEventDeltaX)!=0 ||
            CGEventGetDoubleValueField(local,kCGMouseEventDeltaY)!=0) return 8;
         CFRelease(local);

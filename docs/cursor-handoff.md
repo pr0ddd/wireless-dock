@@ -27,10 +27,10 @@ alone cannot verify a handoff.
 changes the location without generating a mouse event. After leaving the
 edge, the host sends one local move to its transparent panel. The event has
 zero movement, a marker and the host process ID. It cannot generate a Windows
-click. On a streamed screen this event targets the crossing point. On
-the MacBook it targets the right edge of the same panel, or the bottom
-edge if the Dock occupies the right side. The return position depends
-only on the shared display layout and remote motion.
+click. The control panel covers the exit point on the originating
+screen. The local hover notification reads the current pointer position
+itself. There is no destination argument. The host positions the pointer
+on return using the shared display layout and remote motion.
 
 The control surface remains on the original display. The laptop shortcut
 does not depend on any other virtual display. For a streamed origin the

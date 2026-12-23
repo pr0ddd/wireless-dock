@@ -143,7 +143,6 @@ struct FocusPanel::Impl {
         panel.becomesKeyOnlyIfNeeded=NO;
         panel.acceptsMouseMovedEvents=YES;
         panel.ignoresMouseEvents=NO;
-        panel.level=NSPopUpMenuWindowLevel;
         panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|
                                  NSWindowCollectionBehaviorStationary|
                                  NSWindowCollectionBehaviorFullScreenAuxiliary|
@@ -173,8 +172,10 @@ struct FocusPanel::Impl {
         switch(e.type){
         case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:case NSEventTypeOtherMouseDragged:
-            if(PointerCapture::localMove(e.CGEvent)) [surface.blank set];
-            else if(!capture.active() && owner.motion)
+            if(PointerCapture::localMove(e.CGEvent)){
+                [surface.blank set];
+                if(CGDisplayIsBuiltin(display)) hideCursor();
+            }else if(!capture.active() && owner.motion)
                 owner.motion({e.deltaX,e.deltaY},e.type!=NSEventTypeMouseMoved);
             return true;
         case NSEventTypeLeftMouseDown:case NSEventTypeLeftMouseUp:
@@ -252,6 +253,11 @@ bool FocusPanel::show(QRect where,QString role){
     const auto start=QCursor::pos();
     d->previousApp=NSApp.isActive ? nil : NSWorkspace.sharedWorkspace.frontmostApplication;
     [d->panel setFrame:NSMakeRect(where.left(),top-where.y()-where.height(),where.width(),where.height()) display:NO];
+    d->display=[d->panel.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    if(!d->display) d->display=CGMainDisplayID();
+    // Cover the source edge before taking the mouse away from the Dock.
+    // The panel is ordered out synchronously on loss of control.
+    d->panel.level=CGDisplayIsBuiltin(d->display) ? NSScreenSaverWindowLevel : NSPopUpMenuWindowLevel;
     d->caption.frame=NSMakeRect((where.width()-300)/2.,where.height()-76,300,26);
     rename(role);
     [d->surface.blank set];
@@ -259,8 +265,6 @@ bool FocusPanel::show(QRect where,QString role){
     [d->panel orderFrontRegardless];
     [d->panel makeKeyWindow];
     [d->panel makeMainWindow];
-    d->display=[d->panel.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-    if(!d->display) d->display=CGMainDisplayID();
     // A background menu-bar process may still be awaiting activation.
     // The panel can accept key events during that transition. AppKit can
     // assign main status later, so do not abort the handoff here.
@@ -289,17 +293,9 @@ bool FocusPanel::show(QRect where,QString role){
         return false;
     }
     d->opened=true;
-    // On the built-in panel the Dock can keep the pointer visible at the
-    // exit pixel. Release hover at a covered perimeter point on this same
-    // display. A streamed screen already excludes the cursor in capture.
-    auto point=start;
-    if(CGDisplayIsBuiltin(d->display)){
-        NSScreen* screen=d->panel.screen;
-        const bool dockOnRight=NSMaxX(screen.visibleFrame)<NSMaxX(screen.frame);
-        point=dockOnRight ? QPoint(where.center().x(),where.bottom())
-                          : QPoint(where.right(),where.center().y());
-    }
-    d->capture.endHover(point);
+    // The local hover event belongs at the exit pixel. Moving it to
+    // another edge would inject a desktop-sized step into the next delta.
+    d->capture.endHover();
     return true;
 }
 void FocusPanel::rename(QString role){

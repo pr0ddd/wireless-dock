@@ -148,10 +148,10 @@ to confirm cursor exclusion on that stream before the handoff. A failed
 update releases control locally.
 
 A single tagged local motion over the control panel releases hover.
-On the built-in screen this targets the perimeter away from the Dock.
-On a stream it targets the crossing point. The host excludes this event
-from outbound motion and renews the built-in cursor hide when macOS
-completes background activation. See
+It targets the current position. It cannot request a destination on
+another edge. On the laptop, the panel covers the Dock during control.
+The host excludes the local event from outbound motion and refreshes
+the hide when the panel takes ownership. See
 [the implementation comparison and test plan](docs/cursor-handoff.md).
 With Accessibility enabled the
 [motion filter](mac-host/pointer_capture.hpp) consumes motion and drag
