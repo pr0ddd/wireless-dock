@@ -1,7 +1,7 @@
-[![Wireless Dock. A MacBook, an extended Mac display and a Windows display side by side](docs/media/desk.jpg)](docs/media/wireless-dock.mp4)
+[![Wireless Dock. A MacBook, an extended Mac display and a Windows display side by side](docs/media/desk.jpg)](#demo)
 
 <p align="center">
-  <a href="docs/media/wireless-dock.mp4"><strong>Watch the demo · 23 seconds · MP4</strong></a> &nbsp; · &nbsp;
+  <a href="#demo"><strong>Watch the 23-second demo</strong></a> &nbsp; · &nbsp;
   <a href="docs/guide.md">User guide</a> &nbsp; · &nbsp;
   <a href="https://github.com/pr0ddd/wireless-dock/releases">Releases</a> &nbsp; · &nbsp;
   <a href="#building-from-source">Build</a>
@@ -11,7 +11,9 @@
 Choose which screens extend macOS and which keep Windows. Move between the two
 computers with the MacBook keyboard and trackpad. The cables stay in place.
 
-[![Animated preview of a window moving from a MacBook to a PC monitor. Open the full video.](docs/media/move-window.gif)](docs/media/wireless-dock.mp4)
+## Demo
+
+https://github.com/user-attachments/assets/fc5e32ba-2059-4f7f-97ce-e743b4e7870f
 
 ## Set up your desk
 

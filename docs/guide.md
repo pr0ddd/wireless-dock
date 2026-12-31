@@ -1,6 +1,6 @@
 # Using Wireless Dock
 
-[Overview](../README.md) · [Short demo](media/wireless-dock.mp4)
+[Overview](../README.md) · [Watch the 23-second demo](../README.md#demo)
 
 ## Setup
 
