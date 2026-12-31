@@ -607,6 +607,10 @@ QString Panel::stats() const { return d->stats; }
 bool Panel::connected() const { return d->connected; }
 bool Panel::busy() const { return d->busy; }
 bool Panel::hasTray() const { return !remote() && d->local->tray.isVisible(); }
+void Panel::addUpdatesMenu(QMenu* menu) {
+    if (!remote() && menu && !d->local->menu.actions().isEmpty())
+        d->local->menu.insertMenu(d->local->menu.actions().last(), menu);
+}
 
 int Panel::centerIndex() const { return roleIndex(d->current["monitors"].toList(), "center"); }
 int Panel::macIndex() const { return int(d->current["monitors"].toList().size()); }
@@ -1216,6 +1220,6 @@ void Panel::updateTray() {
                                   : busy() ? ("Cancel") : ("Connect"));
     actions[1]->setEnabled(connected() || busy() || validation().isEmpty());
     actions[2]->setText("Statistics");
-    actions[4]->setText("Quit");
+    actions.last()->setText("Quit");
 }
 } // namespace wd::ui

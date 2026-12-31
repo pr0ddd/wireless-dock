@@ -57,6 +57,10 @@ signed-in Windows desktop and the paired host available during startup.
 
 ### Update or uninstall
 
+Starting with build 53, open **Updates** in the full Mac menu or Windows tray.
+See [update options and verification](updates.md). Build 52 requires a manual
+upgrade on each computer.
+
 Quit the Windows client from the tray before running the new setup EXE.
 Windows keeps your settings and pairing in your user profile. To remove the
 installed app, open **Settings → Apps → Installed apps → Wireless Dock → Uninstall**.

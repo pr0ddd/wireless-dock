@@ -3,7 +3,7 @@ add_executable(WirelessDockHost MACOSX_BUNDLE main.mm workspace.mm pointer_contr
 set_source_files_properties(workspace.mm pointer_controller.mm focus_panel.mm windows_input.mm quick_brightness.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_compile_definitions(WirelessDockHost PRIVATE WD_VERSION="${WD_VERSION}")
 target_include_directories(WirelessDockHost PRIVATE ${server})
-target_link_libraries(WirelessDockHost PRIVATE wd_transport wd_panel_bridge wd_capture wd_displays wd_input wd_handoff Qt6::Widgets
+target_link_libraries(WirelessDockHost PRIVATE wd_updates wd_transport wd_panel_bridge wd_capture wd_displays wd_input wd_handoff Qt6::Widgets
   "-framework Carbon" "-framework ApplicationServices" "-framework ServiceManagement" "-framework Foundation" "-framework CoreGraphics" "-framework AppKit")
 set_target_properties(WirelessDockHost PROPERTIES AUTOMOC ON OBJCXX_STANDARD 17
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in")

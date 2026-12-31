@@ -14,6 +14,12 @@
 #include <QProcess>
 #ifdef Q_OS_WIN
 #include "display_outputs.hpp"
+#if !defined(WD_BENCHMARK) && !defined(WD_DEVELOPMENT_CLIENT)
+#include "updates/updates.hpp"
+#include <QFileInfo>
+#include <QSettings>
+#include <windows.h>
+#endif
 #include "windows_desktop.hpp"
 #include "workspace_receiver.hpp"
 #endif
@@ -53,6 +59,19 @@ int main(int argc,char** argv){
             if(store.status()!=QSettings::NoError) return 4;
         }
         ui::Panel panel(nullptr,false,agent);
+#if defined(Q_OS_WIN) && !defined(WD_BENCHMARK) && !defined(WD_DEVELOPMENT_CLIENT)
+        const auto mutex = CreateMutexW(nullptr, FALSE, L"Local\\WirelessDockClient.Running");
+        const QSettings installation(
+            "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{678750C7-B2AB-4DBB-B176-AC3BB64C5858}_is1",
+            QSettings::Registry64Format);
+        const auto location = QDir::fromNativeSeparators(installation.value("InstallLocation").toString());
+        const bool installed = mutex && !location.isEmpty() && QDir(location) == QDir(app->applicationDirPath())
+            && QFileInfo::exists(app->applicationDirPath() + "/unins000.exe");
+        const auto mode = agent ? updates::Mode::Tray : updates::Mode::Editor;
+        updates::Menu updatesMenu(installed ? mode : updates::Mode::Manual,
+            [&]{return panel.connected() || panel.busy() || panel.desktopLocked() || (!agent && panel.dirty());});
+        panel.addUpdatesMenu(&updatesMenu);
+#endif
 #ifdef WD_BENCHMARK
         benchmark::prepareProfile(panel, app->arguments());
 #endif

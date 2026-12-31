@@ -13,6 +13,16 @@ connections. Keep this port off the public internet.
 - Received files are copied into **Downloads/Wireless Dock**. Inspect them before opening.
 - To revoke access, choose **Forget all clients** in the Mac menu or **Forget Mac** in the Windows setup app.
 
+## Update checks
+
+Starting with build 53, installed builds request the latest release metadata
+from GitHub over HTTPS. Disable periodic requests in **Updates → Check daily
+on GitHub**. A request exposes the connection's public IP and a generic
+Wireless Dock user agent to GitHub. It carries no pairing or clipboard data.
+Automatic package downloads are opt-in. The [update process](docs/updates.md)
+requires a detached signature and checks both platform hashes. The user
+confirms installation on each device.
+
 ## Reporting a problem
 
 For a security report, use **Security → Report a vulnerability** on the

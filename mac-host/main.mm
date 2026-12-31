@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QMenu>
 #include "dock_application.hpp"
+#include "updates/updates.hpp"
 #include "workspace.hpp"
 #include "input/desk_controls.hpp"
 #include <QInputDialog>
@@ -337,6 +338,9 @@ int main(int argc,char** argv){
         menu.addAction(QStringLiteral("Forget all clients"),[&]{
             if(QMessageBox::question(nullptr,"Wireless Dock",QStringLiteral("Remove all paired PCs?"))==QMessageBox::Yes) host.revoke();
         });
+        updates::Menu updatesMenu(release ? updates::Mode::Mac : updates::Mode::Manual,
+            [&]{ return host.active() || dashboard.requestPending() || editor.busy() || editor.dirty(); });
+        menu.addMenu(&updatesMenu);
         menu.addAction(QStringLiteral("Quit"),&app,&QCoreApplication::quit);
         QInputDialog prompt;
         prompt.setWindowTitle("Wireless Dock");

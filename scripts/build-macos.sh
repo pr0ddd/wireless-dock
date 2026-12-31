@@ -158,6 +158,7 @@ for module in QtQuick QtQuick/Window QtQuick/Layouts QtQuick/Controls/Basic; do
     test -f "$app/Contents/Resources/qml/$module/qmldir"
 done
 scripts/build-controls.sh "$app"
+install -m 644 scripts/update-macos.sh "$app/Contents/Resources/update-macos.sh"
 controls="$app/Contents/PlugIns/DockControls.appex"
 if $release; then
     codesign --force --options runtime --timestamp --entitlements mac-host/controls/Controls.entitlements --sign "$identity" "$controls"

@@ -6,6 +6,7 @@
 #include <memory>
 
 class QWindow;
+class QMenu;
 
 namespace wd::ui {
 
@@ -121,6 +122,7 @@ public:
     bool connected() const;
     bool busy() const;
     bool hasTray() const;
+    void addUpdatesMenu(QMenu* menu);
 
     Q_INVOKABLE void change(const QString& key, const QVariant& value);
     // target -1 = enabled external displays. Zero leaves a field untouched.

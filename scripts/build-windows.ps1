@@ -10,11 +10,13 @@ param(
     [string]$BuildDir,
     [string]$OutputDir,
     [string]$ClientExe,
+    [switch]$RunTests,
     [switch]$Installer,
     [string]$IsccPath
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($RunTests -and $ClientExe) { throw 'Run tests against a fresh build, without -ClientExe.' }
 if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess) {
     throw 'Use an x64 Developer PowerShell on Windows.'
 }
@@ -98,11 +100,12 @@ try {
                  'third_party\moonlight-qt\app\dock\CMakeLists.txt','windows-client\CMakeLists.txt') {
             Require-File "$root\$source"
         }
+        $testing = if ($RunTests) { 'ON' } else { 'OFF' }
         $configure = @('-S',$root,'-B',$BuildDir,'-G',$Generator,
             '-DCMAKE_BUILD_TYPE=Release',"-DCMAKE_PREFIX_PATH=$QtRoot;$DepsRoot",
             "-DQt6_DIR=$QtRoot\lib\cmake\Qt6","-DOPENSSL_ROOT_DIR=$DepsRoot",
-            "-DWD_FFMPEG_ROOT=$DepsRoot",'-DWD_CORE_ONLY=OFF','-DBUILD_TESTING=OFF','-DWD_DEVELOPMENT_CLIENT=OFF',
-            '-DWD_RENDER_TESTS=OFF','-DWD_UI_TESTS=OFF','-DBUILD_SHARED_LIBS=OFF')
+            "-DWD_FFMPEG_ROOT=$DepsRoot",'-DWD_CORE_ONLY=OFF',"-DBUILD_TESTING=$testing",'-DWD_DEVELOPMENT_CLIENT=OFF',
+            "-DWD_RENDER_TESTS=$testing","-DWD_UI_TESTS=$testing",'-DBUILD_SHARED_LIBS=OFF')
         if ($Generator -eq 'Ninja') {
             if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'Run vcvars64.bat or deps\env.cmd before Ninja.' }
             $ClientExe = Join-Path $BuildDir 'windows-client\WirelessDockClient.exe'
@@ -111,7 +114,12 @@ try {
             $ClientExe = Join-Path $BuildDir 'windows-client\Release\WirelessDockClient.exe'
         }
         Invoke-Checked 'cmake.exe' $configure
-        Invoke-Checked 'cmake.exe' @('--build',$BuildDir,'--config','Release','--target','WirelessDockClient','--parallel','4')
+        $buildArgs = @('--build',$BuildDir,'--config','Release','--parallel','4')
+        if (!$RunTests) { $buildArgs += @('--target','WirelessDockClient') }
+        Invoke-Checked 'cmake.exe' $buildArgs
+        if ($RunTests) {
+            Invoke-Checked 'ctest.exe' @('--test-dir',$BuildDir,'-C','Release','--output-on-failure','--no-tests=error')
+        }
     }
     Require-File $ClientExe
     if ((Split-Path -Leaf $ClientExe) -ne 'WirelessDockClient.exe') { throw 'Expected WirelessDockClient.exe' }

@@ -36,7 +36,7 @@ Save the `msvc-x64` path printed after `Verified Moonlight SDK`. On subsequent b
 
 ### Build and package locations
 
-The script builds the Release configuration of `WirelessDockClient` with tests disabled. Use a new `-BuildDir` when changing the generator, Qt version or SDK to avoid reusing incompatible CMake cache entries.
+The script builds the Release configuration of `WirelessDockClient` with tests disabled by default. Pass `-RunTests` to build and run the test suite before packaging, as in [continuous integration](docs/continuous-integration.md). Use a new `-BuildDir` when changing the generator, Qt version or SDK to avoid reusing incompatible CMake cache entries.
 
 | Generator | Default executable |
 | --- | --- |

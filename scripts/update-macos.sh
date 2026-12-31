@@ -4,6 +4,19 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+if [[ ${1:-} == --restart-after ]]; then
+    [[ $# == 4 && $2 =~ ^[1-9][0-9]*$ && $4 == *.app && -d "$4" && ! -L "$4" ]] || exit 2
+    for ((attempt=0; attempt<150; attempt++)); do
+        if ! kill -0 "$2" 2>/dev/null; then
+            result=0
+            /bin/bash "$0" "$3" "$4" || result=$?
+            open -g "$4"
+            exit "$result"
+        fi
+        sleep 0.2
+    done
+    exit 1
+fi
 check=false
 if [[ ${1:-} == --check ]]; then check=true; shift; fi
 if [[ $# != 2 || ! -f "$1" || "$1" != *.dmg || ! -d "$2" || "$2" != *.app || -L "$2" ]]; then

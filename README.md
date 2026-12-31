@@ -28,7 +28,7 @@ The host and client include the parts of Sunshine and Moonlight they need.
 3. **Pair once.** Open **Wireless Dock** from the Windows Start menu, choose **Connect** and enter the PIN displayed on the PC into the prompt on the Mac.
 4. **Back on the Mac**, right-click the menu bar icon. Select a display, choose **macOS** or **Windows** under **Source**, then click **Apply** and **Connect**.
 
-[First connection and permissions](docs/guide.md#setup) · [Automatic startup](docs/guide.md#start-when-you-sign-in) · [Windows lock and resume](docs/windows-desktop.md)
+[First connection and permissions](docs/guide.md#setup) · [Automatic startup](docs/guide.md#start-when-you-sign-in) · [Updates](docs/updates.md) · [Windows lock and resume](docs/windows-desktop.md)
 
 ## Choose a source for each monitor
 
@@ -67,6 +67,8 @@ Build both applications from the same revision. [VERSION](VERSION) supplies the
 product version and build number for Windows, macOS and the Control Center extension.
 
 [macOS build](BUILD_MACOS.md) · [Windows build](BUILD_WINDOWS.md) · [Architecture](ARCHITECTURE.md) · [Benchmarks](benchmarks/README.md) · [Contributing](CONTRIBUTING.md)
+
+[Continuous integration](docs/continuous-integration.md) builds a development DMG and Windows test packages. Use [GitHub Releases](https://github.com/pr0ddd/wireless-dock/releases/latest) for your regular desk.
 
 ## License
 

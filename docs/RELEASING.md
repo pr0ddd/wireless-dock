@@ -5,6 +5,9 @@ produces the public tag `v0.1.0` and build number 52. A replacement public
 release gets a new patch version. Both applications and DockControls must
 be built from the same commit.
 
+For managed updates, [pin the public verification key](updates.md#before-the-first-managed-release)
+before building either app. The private key stays outside the checkout.
+
 ## Local checks
 
 1. Review the complete source tree, reachable history, author addresses, notices, and all image and video frames. Exclude private keys, paired profiles, local logs, system screenshots and unpublished development history. Use a GitHub noreply commit address.
@@ -29,7 +32,8 @@ Normal verification rejects that build.
 ## GitHub Releases
 
 After approval, follow the [GitHub release workflow](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository).
-Select the reviewed commit, create the matching tag, and use the
+For managed updates, [sign the finished checksum list](updates.md#for-each-managed-release)
+and attach the detached `SHA256SUMS.sig` to the same release. Select the reviewed commit, create the matching tag, and use the
 [release notes](releases/0.1.0.md). Pin setup and guide links to the reviewed
 revision. Attach the applications, project source, notices and checksums.
 Provide access to the matching dependency sources alongside the downloads.

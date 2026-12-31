@@ -62,8 +62,15 @@ Type: files; Name: "{userdesktop}\Wireless Dock.lnk"; Tasks: not desktopicon; Ch
 
 [Run]
 Filename: "{app}\WirelessDockClient.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,Wireless Dock}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\WirelessDockClient.exe"; WorkingDir: "{app}"; Parameters: "--tray"; Flags: nowait; Check: RestartMode('tray')
+Filename: "{app}\WirelessDockClient.exe"; WorkingDir: "{app}"; Flags: nowait; Check: RestartMode('editor')
 
 [Code]
+function RestartMode(Mode: String): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:WDUPDATE|}') = Mode);
+end;
+
 function AgentArgs(Param: String): String;
 begin
   Result := '--tray';
@@ -93,8 +100,18 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Target: String;
+  Attempt: Integer;
 begin
   Result := '';
+  if RestartMode('tray') or RestartMode('editor') then
+    for Attempt := 1 to 150 do begin
+      if not CheckForMutexes('Local\WirelessDockClient.Running') then break;
+      Sleep(200);
+    end;
+  if CheckForMutexes('Local\WirelessDockClient.Running') then begin
+    Result := 'Quit Wireless Dock from the tray before updating.';
+    exit;
+  end;
   if WizardIsTaskSelected('startup') then begin
     Target := ShortcutTarget('{userstartup}');
     if (Target <> '') and (CompareText(ExtractFileName(Target), 'WirelessDockClient.exe') <> 0) then
