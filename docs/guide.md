@@ -12,18 +12,19 @@ the [Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/lates
    Wireless Dock menu bar icon and choose
    **Screen Recording…** in the menu bar and approve the system request.
    Relaunch if prompted. See [Mac setup](../BUILD_MACOS.md).
-2. On Windows, extract the complete ZIP and run **WirelessDockClient.exe**
-   without arguments for initial pairing. Under **General**, leave the host blank
+2. On Windows, run **WirelessDockSetup** from the [same release](https://github.com/pr0ddd/wireless-dock/releases/latest).
+   Choose your [sign-in options](#start-when-you-sign-in), then open **Wireless Dock**
+   from the Start menu. For a portable setup, extract the complete ZIP and run
+   **WirelessDockClient.exe**. Under **General**, leave the host blank
    for discovery or enter the Mac's IPv4 address or hostname. Arrange displays,
    select a preset such as 90 FPS, then apply and connect.
 3. Enter the PC's PIN on the Mac. Subsequent sessions use the paired identity.
    The host menu can forget all clients. Use the Windows editor to forget a Mac,
    switch hosts, manage profiles or edit shortcuts.
-4. For everyday use, start the paired agent with
-   `WirelessDockClient.exe --tray`. The [Windows login shortcut](../BUILD_WINDOWS.md)
-   starts the agent at sign-in. Use `--tray --connect` for one connection
-   attempt when the paired Mac becomes available at launch. Quit the
-   pairing window from its tray menu before starting the background agent.
+4. To switch to background operation immediately after pairing, choose **Quit**
+   in the tray and run the **Wireless Dock** shortcut in `shell:startup` if you
+   enabled it. Otherwise run `WirelessDockClient.exe --tray` from the client
+   directory. Add `--connect` for one automatic connection attempt at launch.
 
 Click the Windows tray icon to see the current connection and the address
 of the paired Mac. **Mac available** means settings can be edited without
@@ -35,8 +36,15 @@ the executable without arguments.
 
 ### Start when you sign in
 
-In the extracted client directory, open PowerShell and run the included
-helper. This is optional and applies only to the current Windows user.
+**Windows installer.** Select **Start Wireless Dock in the tray when I sign in**.
+Also select **Connect to the paired Mac automatically** to start streaming
+when the Mac becomes available during startup. Both options are off by default
+on first install. To change them, quit the tray agent and run setup again.
+If you used the portable version, select the same options to point your
+existing sign-in shortcut at the installed client.
+
+**Portable ZIP.** In the extracted client directory, open PowerShell and run
+the included helper. This applies only to the current Windows user.
 
 ```powershell
 .\windows-login.ps1 -ClientExe .\WirelessDockClient.exe -Connect
@@ -46,6 +54,14 @@ Use `-Connect:$false` for an idle tray after login. To remove the shortcut,
 open `shell:startup` and delete **Wireless Dock**. On the Mac select
 **Open at login** in the full menu. The automatic connection needs a
 signed-in Windows desktop and the paired host available during startup.
+
+### Update or uninstall
+
+Quit the Windows client from the tray before running the new setup EXE.
+Windows keeps your settings and pairing in your user profile. To remove the
+installed app, open **Settings → Apps → Installed apps → Wireless Dock → Uninstall**.
+To revoke pairing as well, forget the Mac in the Windows editor and the PC on
+the Mac before uninstalling. See the [Mac update guide](mac-releases.md#update-in-place).
 
 ### Additional Windows shortcuts
 

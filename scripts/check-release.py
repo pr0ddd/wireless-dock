@@ -53,13 +53,21 @@ def verify_windows(archive, product, build):
             require("WirelessDockClient/" + part in files, f"Missing {part}")
         require(kit.testzip() is None, "Damaged Windows ZIP")
         data = kit.read(files["WirelessDockClient/WirelessDockClient.exe"])
+    verify_executable(data, product, build, "client")
+
+
+def verify_executable(data, product, build, label):
+    require(len(data) >= 64 and data.startswith(b"MZ"), f"Invalid Windows {label}")
+    offset, = struct.unpack_from("<I", data, 0x3c)
+    require(data[offset:offset + 6] == b"PE\0\0\x64\x86", f"Expected x64 Windows {label}")
     header = struct.pack("<II", 0xFEEF04BD, 0x00010000)
-    require(data.startswith(b"MZ") and data.count(header) == 1, "Missing Windows version block")
+    require(data.count(header) == 1 and data.index(header) + 24 <= len(data),
+            f"Missing or ambiguous Windows {label} version block")
     major, minor, patch = map(int, product.split("."))
     expected = ((major << 16) | minor, (patch << 16) | int(build))
     versions = struct.unpack_from("<4I", data, data.index(header) + len(header))
     require(versions == expected + expected and
-            f"{product}+{build}".encode("utf-16-le") in data, "Windows version mismatch")
+            f"{product}+{build}".encode("utf-16-le") in data, f"Windows {label} version mismatch")
 
 
 def verify_source(archive, version):
@@ -81,6 +89,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--development", action="store_true", help="accept only the separate local Dev host")
+    parser.add_argument("--require-installer", action="store_true", help="require the x64 setup EXE")
     options = parser.parse_args()
     version = (ROOT / "VERSION").read_text().strip()
     require(re.fullmatch(r"\d+\.\d+\.\d+\+[1-9]\d{0,3}", version), "Invalid VERSION")
@@ -90,12 +99,18 @@ def main():
     variant = "Dev-" if options.development else ""
     mac = folder / f"WirelessDock-Host-{variant}{stem}-arm64.dmg"
     windows = folder / f"WirelessDockClient-{stem}-x64.zip"
+    setup = folder / f"WirelessDockSetup-{stem}-x64.exe"
     source = folder / f"WirelessDock-source-{stem}.tar.gz"
     parts = (mac, windows, source)
+    if options.require_installer or setup.exists():
+        parts += (setup,)
     for part in parts:
         require(part.is_file() and not part.is_symlink(), f"Missing regular file {part.name}")
     verify_source(source, version)
     verify_windows(windows, product, build)
+    if setup in parts:
+        verify_executable(setup.read_bytes(), product, build, "installer")
+        print(f"Matched Windows installer {version} (x64).")
     verify_mac(mac, product, build, options.development)
     sums = "".join(f"{hashlib.sha256(part.read_bytes()).hexdigest()}  {part.name}\n" for part in parts)
     (folder / "SHA256SUMS").write_bytes(sums.encode("ascii"))

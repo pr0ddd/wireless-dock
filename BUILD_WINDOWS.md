@@ -53,13 +53,21 @@ A PC without the development tools may need the [Microsoft Visual C++ Redistribu
 
 ## Optional per-user installer
 
-With [Inno Setup](https://jrsoftware.org/inno-setup/downloads) 6.3 or later, including 7, pass `-Installer` and the path to `ISCC.exe`. This example uses a prepared command prompt and a previously built Ninja executable.
+Use [Inno Setup 7](https://jrsoftware.org/inno-setup/downloads) for the native x64 installer. Pass `-Installer` and the path to `ISCC.exe`. This example uses a prepared command prompt and a previously built Ninja executable.
 
 ```bat
 powershell.exe -NoProfile -File .\scripts\build-windows.ps1 -ClientExe .\build\win\windows-client\WirelessDockClient.exe -Installer -IsccPath "C:\Program Files\Inno Setup 7\ISCC.exe"
 ```
 
-The script places `WirelessDockSetup-<version>-<build>-x64.exe` beside the ZIP and prints its SHA-256 digest. The [installer script](scripts/wireless-dock.iss) uses [per-user installation](https://jrsoftware.org/ishelp/topic_setup_privilegesrequired.htm) and defaults to `%LOCALAPPDATA%\Programs\Wireless Dock`. The desktop shortcut and launch after installation are optional. The installer leaves services and network rules unchanged.
+The script places `WirelessDockSetup-<version>-<build>-x64.exe` beside the ZIP and prints its SHA-256 digest. The [installer script](scripts/wireless-dock.iss) uses [per-user installation](https://jrsoftware.org/ishelp/topic_setup_privilegesrequired.htm) and defaults to `%LOCALAPPDATA%\Programs\Wireless Dock`. It adds a Start menu entry. The desktop shortcut, sign-in shortcut, automatic connection and launch after installation are optional. The installer leaves services and network rules unchanged.
+
+To package the exact portable build again, verify the ZIP against `SHA256SUMS`, extract it into an empty folder and run the following from the source root with Inno Setup 7 on `PATH`. Use the version and build from `VERSION`.
+
+```powershell
+$stage = (Resolve-Path .\WirelessDockClient).Path
+$version, $build = (Get-Content .\VERSION -Raw).Trim().Split('+')
+ISCC.exe "/DStageDir=$stage" "/DOutDir=$PWD" "/DAppVersion=$version" "/DBuildNumber=$build" .\scripts\wireless-dock.iss
+```
 
 Uninstalling preserves the profile and DPAPI-protected identity. To revoke trust, unpair the devices in the client and on the Mac. Before distributing an installer, review the notices and licenses for Qt, FFmpeg, dav1d, OpenSSL and Expat, provide the complete corresponding source code and sign the package.
 
@@ -133,4 +141,6 @@ On an NVIDIA GeForce RTX 4090, both decoder commands passed. Each track decoded 
 
 Windows PowerShell 5.1 parsed the script. Packaging an existing client with `-ClientExe` and `windeployqt` produced a ZIP whose extracted executable matched the original SHA-256 digest. The TLS and D3D11VA checks and the mixed-codec test passed with `PATH` restricted to the extracted package and system directories. An incomplete `--trial` command returned the expected exit code 2.
 
-Later interactive tests used the portable client. The Inno Setup script was prepared, but the original test machine lacked ISCC, so those checks did not cover installer compilation or installation. See the [benchmarks](benchmarks/README.md) for session and display tests.
+### Installer verification for build 52
+
+Inno Setup 7.1.1 packaged the extracted release ZIP. All 174 installed files matched the extracted originals by SHA-256. An isolated setup with redirected shortcut folders exercised sign-in with and without automatic connection, removal of optional shortcuts and uninstall. On a paired PC, the installed tray agent reconnected and presented two displays. See the [benchmarks](benchmarks/README.md) for earlier session and display tests.

@@ -73,10 +73,11 @@ if ($Installer) {
     if (!$IsccPath) {
         $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
         if ($compiler) { $IsccPath = $compiler.Source }
-        else { $IsccPath = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
+        else { $IsccPath = Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe' }
     }
     Require-File $IsccPath
     Require-File "$PSScriptRoot\wireless-dock.iss"
+    Require-File "$root\windows-client\wireless-dock.ico"
 }
 
 if ($FetchDependencies) { $DepsRoot = Get-MoonlightSdk (Join-Path $root 'build') }
@@ -157,6 +158,10 @@ try {
                                    "$PSScriptRoot\wireless-dock.iss")
         $setup = "$run\WirelessDockSetup-$version-$build-x64.exe"
         Require-File $setup
+        $info = (Get-Item -LiteralPath $setup).VersionInfo
+        if ($info.ProductVersion.Trim() -cne $release -or $info.FileVersion.Trim() -cne "$version.$build") {
+            throw 'Installer version does not match VERSION.'
+        }
         Get-FileHash -LiteralPath $setup -Algorithm SHA256 | Format-List
     }
 } finally {
