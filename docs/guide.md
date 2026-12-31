@@ -4,6 +4,10 @@
 
 ## Setup
 
+Use matching builds on a trusted LAN. The packaged host requires Apple silicon and
+macOS 27.2 or later. Use Windows 11 x64 with hardware video decoding and
+the [Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+
 1. Install the signed **Wireless Dock Host.app** on macOS. Option-right-click the
    Wireless Dock menu bar icon and choose
    **Screen Recording…** in the menu bar and approve the system request.

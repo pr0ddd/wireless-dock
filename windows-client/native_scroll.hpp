@@ -10,23 +10,27 @@ class NativeScroll final {
 public:
     NativeScroll() {
         finish.setSingleShot(true);
-        QObject::connect(&finish,&QTimer::timeout,&finish,[this]{ pad.stop(true); });
+        QObject::connect(&finish,&QTimer::timeout,&finish,[this]{ interrupt(); });
     }
 
     bool available() { return pad.available(); }
     bool usedTouchpad() const { return usedPan; }
     bool usedWheel() const { return usedFallback; }
     void reset() {
+        gesture.interrupt();
         finish.stop();
         pad.close();
         usedPan = usedFallback = false;
     }
     void interrupt() {
+        gesture.interrupt();
         finish.stop();
         pad.stop(true);
     }
     bool deliver(const QJsonObject& message) {
         const auto phase = ScrollPhase(message.value("pan").toInt());
+        if (phase==ScrollPhase::Began) interrupt();
+        if (!gesture.accepts(phase)) return true;
         if (phase==ScrollPhase::Cancelled || phase==ScrollPhase::MomentumEnd) {
             interrupt();
             return true;
@@ -35,7 +39,6 @@ public:
             (pad.active() && (phase==ScrollPhase::Ended || phase==ScrollPhase::Momentum))) {
             const auto dx=message.value("dx").toDouble();
             const auto dy=message.value("dy").toDouble();
-            if (phase==ScrollPhase::Began) interrupt();
             if (dx==0 && dy==0) {
                 if (phase==ScrollPhase::Ended) finish.start(50);
                 return true;
@@ -50,6 +53,7 @@ public:
         return NativeInput::wheel(message.value("horizontal").toInt(),message.value("vertical").toInt());
     }
 private:
+    ScrollGesture gesture;
     PrecisionPad pad;
     QTimer finish;
     bool usedPan = false, usedFallback = false;

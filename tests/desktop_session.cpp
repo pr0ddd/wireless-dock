@@ -40,6 +40,15 @@ int main() {
         CHECK(!desktop.pending() && !desktop.setAvailable(true));
         CHECK(power.empty());
 
+        desktop.setAvailable(false);
+        CHECK(!desktop.requestStart(false,100));
+        start=desktop.setAvailable(true);
+        CHECK(start && !start->expired(99) && start->expired(100));
+        desktop.setAvailable(false);
+        CHECK(!desktop.requestStart(false,100));
+        CHECK(!desktop.requestStart(false));
+        start=desktop.setAvailable(true);
+        CHECK(start && !start->expired(1000));
         CHECK(desktop.requestStart(false));
         desktop.setAvailable(false);
         desktop.setPresenting(true);

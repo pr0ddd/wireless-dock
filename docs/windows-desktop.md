@@ -20,6 +20,8 @@ Windows or control the lock screen.
 The [Mac panel bridge](../shared/panel_bridge.cpp) consumes a pending request
 once, on the first valid settings snapshot from the same paired PC. A change
 of trust, expiry, cancellation or quitting the host clears the request.
+An automatic recovery after connection loss keeps its original deadline
+through a lock. A new explicit connection request can still wait for unlock.
 Starting a host without a user request leaves the session idle.
 
 The [Windows adapter](../windows-client/windows_desktop.cpp) subscribes to

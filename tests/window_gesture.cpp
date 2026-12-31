@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "../shared/input/scroll_phase.hpp"
 #include "../windows-client/window_launch.hpp"
 #include "../windows-client/pan_motion.hpp"
 #include <cstdio>
@@ -44,6 +45,19 @@ int main() {
     CHECK(launch.observe(3250,23,true,false,true,false)==Action::Wait);
     CHECK(launch.observe(5100,23,true,false,true,false)==Action::Stop);
 
+    using wd::desk::ScrollPhase;
+    wd::desk::ScrollGesture gesture;
+    CHECK(!gesture.accepts(ScrollPhase::Momentum));
+    CHECK(gesture.accepts(ScrollPhase::Began));
+    CHECK(gesture.accepts(ScrollPhase::Ended));
+    CHECK(gesture.accepts(ScrollPhase::Momentum));
+    gesture.interrupt();
+    CHECK(!gesture.accepts(ScrollPhase::Momentum));
+    CHECK(!gesture.accepts(ScrollPhase::Ended));
+    CHECK(gesture.accepts(ScrollPhase::Changed));
+    CHECK(gesture.accepts(ScrollPhase::Cancelled));
+    CHECK(!gesture.accepts(ScrollPhase::Momentum));
+    CHECK(gesture.accepts(ScrollPhase::None));
     CHECK(!PanMotion::convert(0,0,8).ms);
     CHECK(!PanMotion::convert(NAN,5,8).ms);
     CHECK(!PanMotion::convert(5,std::numeric_limits<double>::infinity(),8).ms);

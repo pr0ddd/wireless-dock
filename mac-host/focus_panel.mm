@@ -230,12 +230,14 @@ struct FocusPanel::Impl : QObject {
             const bool down=e.type==NSEventTypeLeftMouseDown || e.type==NSEventTypeRightMouseDown ||
                             e.type==NSEventTypeOtherMouseDown;
             if(down && !panel.isKeyWindow) [panel makeKeyWindow];
+            if(down) input.includeHeldModifiers(e.modifierFlags,owner.options);
             input.pointer(messages);
             if(e.buttonNumber<=4) messages.append(QJsonObject{{"op","button"},{"button",int(e.buttonNumber)},{"down",down}});
             deliver(messages);
             return true;
         }
         case NSEventTypeScrollWheel:
+            if(e.scrollingDeltaX || e.scrollingDeltaY) input.includeHeldModifiers(e.modifierFlags,owner.options);
             input.scroll({e.scrollingDeltaX,e.scrollingDeltaY},e.hasPreciseScrollingDeltas,e.timestamp,
                          owner.options,messages,panPhase(e));
             deliver(messages);

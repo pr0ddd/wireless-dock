@@ -113,6 +113,7 @@ private:
     void disableTrack(int slot, QString why);
     void updateRate(int slot, quint32 bps);
     void publishDisplays();
+    void setTrackAudio(Track& track, bool enabled);
     void startTrack(int slot, bool sound);
     void play();
     void report(QJsonObject extra={});

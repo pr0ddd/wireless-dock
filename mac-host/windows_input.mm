@@ -220,10 +220,22 @@ bool WindowsInput::keyboard(Key event, const QVariantMap& options, Messages& out
         return true;
     }
 
+    includeHeldModifiers(flags, options);
     flush(out);
     if (!down(vk) || event.repeat || pressed.contains(code)) sendKey(out, vk, true);
     pressed.insert(code, Press{vk, State::Sent, bool(flags & kCGEventFlagMaskCommand)});
     return true;
+}
+
+void WindowsInput::includeHeldModifiers(CGEventFlags flags, const QVariantMap& options) {
+    // The modifier-down event can predate capture. Wait for a real input action
+    // so crossing the edge and releasing Command alone never opens Start.
+    auto missing = flags & shortcuts;
+    for (auto held = pressed.cbegin(); held != pressed.cend() && missing; ++held)
+        missing &= ~modifierFlag(held.key());
+    for (unsigned code : {kVK_Shift, kVK_Control, kVK_Option, kVK_Command})
+        if (missing & modifierFlag(code))
+            pressed.insert(code, Press{virtualKey(code, options), State::Deferred});
 }
 
 void WindowsInput::pointer(Messages& out) {

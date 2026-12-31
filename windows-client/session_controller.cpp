@@ -9,7 +9,9 @@ SessionController::SessionController(Client& c, ui::Panel& p, DesktopSession& s,
       desktop(p, [this](const QJsonObject& m){ return client.sendPanel(m); }),
       discovery(c, p, background), activeProfile(p.settings()) {
     retry.setSingleShot(true);
-    connect(&retry, &QTimer::timeout, this, [this]{ connectNow(false); });
+    connect(&retry, &QTimer::timeout, this, [this]{
+        connectNow(false, remapping ? 0 : deadline);
+    });
     connect(&client, &Client::panelAvailable, &desktop, &DesktopPanel::available);
     connect(&client, &Client::panelMessage, &desktop, &DesktopPanel::receive);
     connect(&client, &Client::panelAvailable, this, [this](bool on) {
@@ -89,8 +91,8 @@ void SessionController::setAvailable(bool ready) {
     panel.refreshDisplaysIfChanged();
     reconcile();
     if (start) {
-        if (!start->manual && !panel.validation().isEmpty()) waitForDisplays();
-        connectNow(start->manual);
+        if (!start->manual && !start->retryUntil && !panel.validation().isEmpty()) waitForDisplays();
+        connectNow(start->manual, start->retryUntil);
     }
 }
 
@@ -100,12 +102,17 @@ void SessionController::waitForDisplays() {
     panel.setStatus("Waiting for displays…");
 }
 
-void SessionController::connectNow(bool manual) {
+void SessionController::connectNow(bool manual, qint64 retryUntil) {
     retry.stop();
-    if (client.active() || (!manual && !client.trusted())) return;
+    if (client.active()) return;
+    if (DesktopSession::Start{manual,retryUntil}.expired(nowUs())) {
+        stop();
+        return report("Reconnect interval expired");
+    }
+    if (!manual && !client.trusted()) return;
     if (checkDesktop) checkDesktop();
     discovery.setPaused(true);
-    if (!session.requestStart(manual)) {
+    if (!session.requestStart(manual,retryUntil)) {
         panel.setBusy(true);
         panel.setStatus("Waiting for Windows to unlock…");
         return;
@@ -175,6 +182,7 @@ void SessionController::offline(QString error, bool again) {
         return;
     }
     remapping = false;
+    deadline = 0;
     discovery.setPaused(!session.available());
     if (!agent && session.available()) {
         panel.show();

@@ -17,7 +17,7 @@ public:
     std::function<void()> wakeDisplays;
 
 private:
-    void connectNow(bool manual);
+    void connectNow(bool manual, qint64 retryUntil = 0);
     void online();
     void offline(QString error, bool again);
     void report(const QString&);

@@ -8,6 +8,7 @@
 #include <QDebug>
 #include <set>
 #include <tuple>
+#include <utility>
 #include <QScopedValueRollback>
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -293,7 +294,14 @@ void Host::disableTrack(int i,QString why){
         suspendInput();
     }
     t.issue=why.left(200);
+    const bool lostAudio=std::exchange(t.audio,false);
     retire(t);
+    if(lostAudio && playing && cfg["audio"].toBool()){
+        const auto next=std::find_if(tracks.begin(),tracks.end(),[](const Track& other){
+            return other.stream && !other.native && other.issue.isEmpty() && other.link && other.link->open();
+        });
+        if(next!=tracks.end()) setTrackAudio(*next,true);
+    }
     emit status(QString("%1: %2").arg(cfg["tracks"].toArray()[i].toObject()["role"].toString(),why));
     if(playing && !updating) publishDisplays();
 }
@@ -797,6 +805,18 @@ void Host::publishDisplays(){
     emit streamFormatsChanged(formats);
 }
 
+void Host::setTrackAudio(Track& t,bool enabled){
+    if(t.audio==enabled || !t.stream) return;
+    t.audio=enabled;
+    QMetaObject::invokeMethod(executor,[this,s=t.stream,q=t.queued,enabled]{
+        if(!s->set_audio(enabled)) QMetaObject::invokeMethod(this,[this,q,enabled]{
+            if(q->slot<0 || tracks[q->slot].audio!=enabled) return;
+            tracks[q->slot].audio=false;
+            emit status("Could not switch audio capture");
+        });
+    });
+}
+
 void Host::startTrack(int i,bool sound){
     auto& t=tracks[i];
     const auto params=cfg["tracks"].toArray()[i].toObject();
@@ -804,16 +824,7 @@ void Host::startTrack(int i,bool sound){
     const auto bps=quint32(params["bitrate"].toInt());
     if(t.stream){
         updateRate(i,bps);
-        if(t.audio!=sound){
-            t.audio=sound;
-            QMetaObject::invokeMethod(executor,[this,s=t.stream,q=t.queued,sound]{
-                if(!s->set_audio(sound)) QMetaObject::invokeMethod(this,[this,q]{
-                    if(q->slot<0) return;
-                    tracks[q->slot].audio=false;
-                    emit status("Could not switch audio capture");
-                });
-            });
-        }
+        setTrackAudio(t,sound);
         return;
     }
     t.bps=bps;

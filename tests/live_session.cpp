@@ -323,6 +323,19 @@ int main(int argc,char** argv){
     failCaptureId=0;
     CHECK(apply(desk()));
     CHECK(liveCaptures==3 && renderers==3 && online==1);
+    const auto priorCenter=center;
+    const auto runningCaptures=createdCaptures.load();
+    failCaptureId=int(host.activeScreens().at(1).id);
+    center["yuv444"]=!center["yuv444"].toBool();
+    CHECK(apply(desk()));
+    CHECK(until([&]{return pc.summary().contains("center unavailable: Synthetic capture failure");}));
+    CHECK(until([&]{return audioCaptures==1;},500));
+    CHECK(createdCaptures==runningCaptures && liveCaptures==2 && !offline);
+    failCaptureId=0;
+    center=priorCenter;
+    CHECK(apply(desk()));
+    CHECK(until([&]{return audioCaptures==1 && liveCaptures==3;}));
+    CHECK(createdCaptures==runningCaptures+1 && online==1);
     // PC failed to open only the newly added output. It still binds the
     // negotiated link, then retires it without touching the old streams.
     tv["source"]="mac";

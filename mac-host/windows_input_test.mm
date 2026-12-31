@@ -53,6 +53,22 @@ struct Input {
     }
 };
 
+void heldOnEntry() {
+    Input f;
+    f.key(press,kVK_ANSI_A,kCGEventFlagMaskShift);
+    f.key(release,kVK_ANSI_A,kCGEventFlagMaskShift);
+    f.key(flags,kVK_RightShift);
+    f.keys({16,'A',-'A',-16});
+    f.input.includeHeldModifiers(kCGEventFlagMaskAlternate,f.options);
+    f.input.pointer(f.out);
+    f.key(flags,kVK_RightOption);
+    f.keys({18,-18});
+    f.key(press,kVK_ANSI_C,command);
+    f.key(release,kVK_ANSI_C,command);
+    f.key(flags,kVK_Command);
+    f.keys({ctrl,'C',-'C',-ctrl});
+}
+
 void clipboard() {
     Input f;
     for (auto code : {kVK_Command, kVK_RightCommand}) {
@@ -312,6 +328,7 @@ void controls() {
 int main() {
     @autoreleasepool {
         controls();
+        heldOnEntry();
         clipboard();
         languages();
         windowPlacement();

@@ -15,8 +15,10 @@ computers with the MacBook keyboard and trackpad. The cables stay in place.
 
 ## Set up your desk
 
-You need an Apple silicon Mac, a Windows 11 x64 PC with hardware video decoding
-and a trusted local network. Start with wired Ethernet when using multiple screens.
+The packaged host requires **macOS 27.2 or later on Apple silicon**. The client
+requires **Windows 11 x64**, hardware video decoding and the
+[Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+Use a trusted local network. Start with wired Ethernet when using multiple screens.
 The host and client include the parts of Sunshine and Moonlight they need.
 
 1. **On the Mac**, start Wireless Dock Host. Allow screen recording and reopen the app if prompted.

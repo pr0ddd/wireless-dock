@@ -23,6 +23,7 @@ public:
 
     bool shortcut(CGEventType, CGEventRef, const QVariantMap&, Messages&);
     bool keyboard(Key, const QVariantMap&, Messages&);
+    void includeHeldModifiers(CGEventFlags flags, const QVariantMap& options);
     void pointer(Messages&);
     void scroll(QPointF delta, bool precise, double time, const QVariantMap&, Messages&, Pan phase = Pan::None);
     void magnify(double scale, Messages&);

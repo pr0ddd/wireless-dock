@@ -52,6 +52,12 @@ int main(int argc, char** argv) {
     app.processEvents();
     CHECK(!desktop.pending() && !panel.busy() && !client.active());
 
+    controller.setAvailable(false);
+    CHECK(!desktop.requestStart(false,1));
+    panel.setBusy(true);
+    controller.setAvailable(true);
+    CHECK(!desktop.pending() && !panel.busy() && panel.status()=="Reconnect interval expired");
+
     client.online();
     client.presentationChanged(true);
     controller.setAvailable(false);
