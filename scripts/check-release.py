@@ -85,6 +85,18 @@ def verify_source(archive, version):
             require(required in source.getnames(), f"Missing {required} in source")
 
 
+def verify_notices(archive):
+    with zipfile.ZipFile(archive) as notices:
+        paths = notices.namelist()
+        require(len(set(paths)) == len(paths), "Duplicate notices entries")
+        for path in paths:
+            require(path.startswith("WirelessDock-Notices/") and ".." not in path.split("/")
+                    and "\\" not in path, "Unexpected notices layout")
+        for name in ("README.md", "LICENSE.txt", "sources.csv", "runtime-files.csv"):
+            require("WirelessDock-Notices/" + name in paths, f"Missing {name} in notices")
+        require(notices.testzip() is None, "Damaged notices ZIP")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -100,10 +112,13 @@ def main():
     mac = folder / f"WirelessDock-Host-{variant}{stem}-arm64.dmg"
     windows = folder / f"WirelessDockClient-{stem}-x64.zip"
     setup = folder / f"WirelessDockSetup-{stem}-x64.exe"
+    notices = folder / f"WirelessDock-Notices-{stem}.zip"
     source = folder / f"WirelessDock-source-{stem}.tar.gz"
     parts = (mac, windows, source)
     if options.require_installer or setup.exists():
         parts += (setup,)
+    if notices.exists():
+        parts += (notices,)
     for part in parts:
         require(part.is_file() and not part.is_symlink(), f"Missing regular file {part.name}")
     verify_source(source, version)
@@ -111,6 +126,8 @@ def main():
     if setup in parts:
         verify_executable(setup.read_bytes(), product, build, "installer")
         print(f"Matched Windows installer {version} (x64).")
+    if notices in parts:
+        verify_notices(notices)
     verify_mac(mac, product, build, options.development)
     sums = "".join(f"{hashlib.sha256(part.read_bytes()).hexdigest()}  {part.name}\n" for part in parts)
     (folder / "SHA256SUMS").write_bytes(sums.encode("ascii"))
