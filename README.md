@@ -1,7 +1,7 @@
 [![Wireless Dock. A MacBook, an extended Mac display and a Windows display side by side](docs/media/desk.jpg)](docs/media/wireless-dock.mp4)
 
 <p align="center">
-  <a href="docs/media/wireless-dock.mp4"><strong>Watch the 23-second demo</strong></a> &nbsp; · &nbsp;
+  <a href="docs/media/wireless-dock.mp4"><strong>Watch the demo · 23 seconds · MP4</strong></a> &nbsp; · &nbsp;
   <a href="docs/guide.md">User guide</a> &nbsp; · &nbsp;
   <a href="https://github.com/pr0ddd/wireless-dock/releases">Releases</a> &nbsp; · &nbsp;
   <a href="#building-from-source">Build</a>
@@ -11,7 +11,7 @@
 Choose which screens extend macOS and which keep Windows. Move between the two
 computers with the MacBook keyboard and trackpad. The cables stay in place.
 
-![Illustration of a window moving from a MacBook to a monitor connected to a PC](docs/media/move-window.gif)
+[![Animated preview of a window moving from a MacBook to a PC monitor. Open the full video.](docs/media/move-window.gif)](docs/media/wireless-dock.mp4)
 
 ## Set up your desk
 
@@ -21,9 +21,9 @@ requires **Windows 11 x64**, hardware video decoding and the
 Use a trusted local network. Start with wired Ethernet when using multiple screens.
 The host and client include the parts of Sunshine and Moonlight they need.
 
-1. **On the Mac**, start Wireless Dock Host. Allow screen recording and reopen the app if prompted.
-2. **On the PC**, extract the entire client ZIP. Run `WirelessDockClient.exe`, choose **Connect** and enter the PIN displayed on the PC into the prompt on the Mac.
-3. **After pairing**, quit the Windows setup app from its tray menu. Start `WirelessDockClient.exe --tray` or [set up automatic connection at sign-in](docs/guide.md#start-when-you-sign-in).
+1. **On the Mac**, open the [host DMG](https://github.com/pr0ddd/wireless-dock/releases/latest), install Wireless Dock Host and allow screen recording. Reopen the app if prompted.
+2. **On the PC**, run the [Windows setup EXE](https://github.com/pr0ddd/wireless-dock/releases/latest). Choose [automatic connection at sign-in](docs/guide.md#start-when-you-sign-in) if desired. A portable ZIP is also available.
+3. **Pair once.** Open **Wireless Dock** from the Windows Start menu, choose **Connect** and enter the PIN displayed on the PC into the prompt on the Mac.
 4. **Back on the Mac**, right-click the menu bar icon. Select a display, choose **macOS** or **Windows** under **Source**, then click **Apply** and **Connect**.
 
 [First connection and permissions](docs/guide.md#setup) · [Automatic startup](docs/guide.md#start-when-you-sign-in) · [Windows lock and resume](docs/windows-desktop.md)
