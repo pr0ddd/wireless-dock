@@ -49,6 +49,8 @@ Each run creates a timestamped directory under `dist\windows-x64`. It contains t
 
 **Copy the entire client folder.** [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html) scans `windows-client\ui` for QML imports and packages the Qt Quick modules, Windows platform plugin and TLS plugin. The script adds the decoding and pairing DLLs. Qt Multimedia can require its own FFmpeg DLLs alongside Moonlight's `avcodec-63.dll`. Keep both sets if their ABI versions differ.
 
+The package uses the system graphics stack. It omits the Windows SDK shader compilers, the software OpenGL fallback and QML debugging plugins. Use a fresh staging directory to avoid carrying over files from older packages.
+
 A PC without the development tools may need the [Microsoft Visual C++ Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). The package does not install this runtime.
 
 ## Optional per-user installer
@@ -143,4 +145,4 @@ Windows PowerShell 5.1 parsed the script. Packaging an existing client with `-Cl
 
 ### Installer verification for build 52
 
-Inno Setup 7.1.1 packaged the extracted release ZIP. All 174 installed files matched the extracted originals by SHA-256. An isolated setup with redirected shortcut folders exercised sign-in with and without automatic connection, removal of optional shortcuts and uninstall. On a paired PC, the installed tray agent reconnected and presented two displays. See the [benchmarks](benchmarks/README.md) for earlier session and display tests.
+Inno Setup 7.1.1 packaged the same 159 files as the portable ZIP. All 159 installed files matched the ZIP by SHA-256. An isolated setup with redirected shortcut folders exercised sign-in with and without automatic connection, removal of optional shortcuts and uninstall. On a paired PC, the installed tray agent reconnected and presented two displays using hardware decoding. See the [benchmarks](benchmarks/README.md) for earlier session and display tests.

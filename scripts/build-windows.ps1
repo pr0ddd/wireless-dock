@@ -132,10 +132,15 @@ try {
     $run = Split-Path -Parent $stage
     $exe = "$stage\WirelessDockClient.exe"
     Copy-Item -LiteralPath $ClientExe -Destination $exe
-    $deploy = @('--release','--no-compiler-runtime','--no-translations','--force-openssl','--qtpaths',"$QtRoot\bin\qtpaths.exe",
+    $deploy = @('--release','--no-compiler-runtime','--no-translations',
+                '--no-system-d3d-compiler','--no-system-dxc-compiler','--no-opengl-sw',
+                '--skip-plugin-types','qmltooling','--force-openssl','--qtpaths',"$QtRoot\bin\qtpaths.exe",
                 '--dir',$stage,'--plugindir',$stage,'--qml-deploy-dir',"$stage\qml",
                 '--qmldir',"$root\windows-client\ui",$exe)
     Invoke-Checked "$QtRoot\bin\windeployqt.exe" $deploy
+    foreach ($excluded in 'd3dcompiler_47.dll','dxcompiler.dll','dxil.dll','opengl32sw.dll','qmltooling') {
+        if (Test-Path -LiteralPath "$stage\$excluded") { throw "Unexpected Qt deployment item: $excluded" }
+    }
     foreach ($dll in $RuntimeDlls) {
         Copy-Item -LiteralPath "$DepsRoot\bin\$dll" -Destination "$stage\$dll" -Force
     }

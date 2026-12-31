@@ -15,11 +15,13 @@ be built from the same commit.
 
 ```sh
 python3 scripts/source.py --output dist/kit/WirelessDock-source-0.1.0-52.tar.gz
-python3 scripts/check-release.py dist/kit --require-installer
+python3 scripts/check-release.py dist/kit --require-installer --require-notices
 (cd dist/kit && shasum -a 256 -c SHA256SUMS)
 ```
 
-The checker verifies package layout and versions. It cannot certify signing,
+The checker verifies package layout and versions, rejects excluded graphics and
+debug components and compares Windows DLL and executable hashes against
+`runtime-files.csv` in the notices archive. It cannot certify signing,
 distribution rights or hardware behavior. For an isolated rehearsal only,
 use `--development` with a versioned `WirelessDock-Host-Dev-0.1.0-52-arm64.dmg`.
 Normal verification rejects that build.

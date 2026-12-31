@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Check a local Mac/Windows kit and write SHA256SUMS. No uploads."""
 import argparse
+import csv
 import hashlib
+import io
 from pathlib import Path
 import plistlib
 import re
@@ -43,17 +45,24 @@ def verify_mac(image, product, build, dev):
 def verify_windows(archive, product, build):
     with zipfile.ZipFile(archive) as kit:
         files = {path.replace(chr(92), "/"): path for path in kit.namelist()}
-        require(len(files) == len(kit.namelist()), "Duplicate Windows entries")
+        require(len({p.casefold() for p in files}) == len(kit.namelist()), "Duplicate Windows entries")
+        excluded = {"d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "opengl32sw.dll"}
         for path in files:
             require(path.startswith("WirelessDockClient/") and ".." not in path.split("/"),
                     "Unexpected ZIP layout")
+            parts = path.casefold().split("/")
+            require(parts[-1] not in excluded and "qmltooling" not in parts
+                    and not parts[-1].startswith("qmldbg_"), f"Unexpected deployment item: {path}")
         for part in ("LICENSE.txt", "licenses/NOTICE.txt", "windows-login.ps1",
                      "platforms/qwindows.dll", "tls/qopensslbackend.dll",
                      "WirelessDockClient.exe"):
             require("WirelessDockClient/" + part in files, f"Missing {part}")
         require(kit.testzip() is None, "Damaged Windows ZIP")
         data = kit.read(files["WirelessDockClient/WirelessDockClient.exe"])
+        runtime = {path: hashlib.sha256(kit.read(raw)).hexdigest() for path, raw in files.items()
+                   if path.lower().endswith((".exe", ".dll"))}
     verify_executable(data, product, build, "client")
+    return runtime
 
 
 def verify_executable(data, product, build, label):
@@ -85,7 +94,7 @@ def verify_source(archive, version):
             require(required in source.getnames(), f"Missing {required} in source")
 
 
-def verify_notices(archive):
+def verify_notices(archive, windows_runtime):
     with zipfile.ZipFile(archive) as notices:
         paths = notices.namelist()
         require(len(set(paths)) == len(paths), "Duplicate notices entries")
@@ -95,6 +104,12 @@ def verify_notices(archive):
         for name in ("README.md", "LICENSE.txt", "sources.csv", "runtime-files.csv"):
             require("WirelessDock-Notices/" + name in paths, f"Missing {name} in notices")
         require(notices.testzip() is None, "Damaged notices ZIP")
+        with notices.open("WirelessDock-Notices/runtime-files.csv") as data:
+            inventory = csv.DictReader(io.TextIOWrapper(data, encoding="utf-8-sig", newline=""))
+            records = [row for row in inventory if row["Platform"] == "Windows"]
+            hashes = {row["Packaged file"]: row["SHA256"] for row in records}
+            require(len(records) == len(hashes) and hashes == windows_runtime,
+                    "Windows binaries do not match the notices inventory")
 
 
 def main():
@@ -102,6 +117,7 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--development", action="store_true", help="accept only the separate local Dev host")
     parser.add_argument("--require-installer", action="store_true", help="require the x64 setup EXE")
+    parser.add_argument("--require-notices", action="store_true", help="require the runtime notices ZIP")
     options = parser.parse_args()
     version = (ROOT / "VERSION").read_text().strip()
     require(re.fullmatch(r"\d+\.\d+\.\d+\+[1-9]\d{0,3}", version), "Invalid VERSION")
@@ -117,17 +133,17 @@ def main():
     parts = (mac, windows, source)
     if options.require_installer or setup.exists():
         parts += (setup,)
-    if notices.exists():
+    if options.require_notices or notices.exists():
         parts += (notices,)
     for part in parts:
         require(part.is_file() and not part.is_symlink(), f"Missing regular file {part.name}")
     verify_source(source, version)
-    verify_windows(windows, product, build)
+    windows_runtime = verify_windows(windows, product, build)
     if setup in parts:
         verify_executable(setup.read_bytes(), product, build, "installer")
         print(f"Matched Windows installer {version} (x64).")
     if notices in parts:
-        verify_notices(notices)
+        verify_notices(notices, windows_runtime)
     verify_mac(mac, product, build, options.development)
     sums = "".join(f"{hashlib.sha256(part.read_bytes()).hexdigest()}  {part.name}\n" for part in parts)
     (folder / "SHA256SUMS").write_bytes(sums.encode("ascii"))
