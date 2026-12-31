@@ -34,11 +34,105 @@ static QVariantMap wireCopy(const QVariantMap& value) {
     return QJsonDocument::fromJson(json).toVariant().toMap();
 }
 
+static int liveInventoryTests() {
+    using namespace wd::ui::monitor;
+    auto display = [](int connector, QString serial = {}) {
+        const auto name = QStringLiteral("\\\\.\\DISPLAY%1").arg(connector);
+        return QVariantMap{{"name",name}, {"serial",serial}, {"label",name}, {"primary",connector==1},
+            {"width",1920}, {"height",1080}, {"orientation",0}, {"refresh",120.}, {"dpr",1.}};
+    };
+    const QVariantList four{display(3),display(1),display(2),display(4)};
+    const auto three = four.mid(1);
+    QVariantMap laptop{{"x",204},{"y",1080},{"width",1512},{"height",982},{"enabled",true}};
+    QVariantMap profile{{"audio",true},{"outputId",QString()},{"volume",1.},{"codec",2},{"macbook",laptop}};
+    adapt(profile,four);
+    auto rows = profile["monitors"].toList();
+    for (int i=0; i<rows.size(); ++i) {
+        auto row = rows.at(i).toMap();
+        row["source"] = i==0 || i==3 ? "windows" : "mac";
+        row["fps"] = 120;
+        row["yuv444"] = true;
+        rows[i] = row;
+    }
+    profile["monitors"] = rows;
+    auto old = QVariantMap{{"macbook",laptop}};
+    adapt(old,three);
+    auto oldRows = old["monitors"].toList();
+    for (const auto& row : oldRows) CHECK(row.toMap()["rotation"] == 0);
+    auto tv = oldRows.at(2).toMap();
+    tv["source"] = "windows";
+    oldRows[2] = tv;
+    old["monitors"] = oldRows;
+    profile["desks"] = QVariantList{old};
+
+    auto offline = profile;
+    adapt(offline,three);
+    CHECK(offline["monitors"].toList() == oldRows);
+    CHECK(roleIndex(oldRows,"center") == 1 && roleIndex(rows,"center") == 1);
+    const auto before = resolve(rows,four);
+    CHECK(before[0].toMap()["role"] == "left" && before[0].toMap()["source"] == "windows");
+    CHECK(before[2].toMap()["role"] == "right" && before[2].toMap()["source"] == "mac");
+    CHECK(before[3].toMap()["role"] == "display4" && before[3].toMap()["source"] == "windows");
+    for (int removed=0; removed<4; ++removed) {
+        auto physical = four;
+        physical.removeAt(removed);
+        const auto lost = sessionInventory(four,physical,true);
+        CHECK(lost.screens == four && lost.missing == QSet<int>{removed});
+        const auto active = resolve(rows,lost.screens,lost.missing);
+        for (int i=0; i<4; ++i) {
+            auto expected = before[i].toMap();
+            expected["present"] = i!=removed;
+            CHECK(active[i] == expected);
+        }
+        const QVariantMap packet{{"profile","Desk"},{"screens",lost.screens},{"outputs",QVariantList{}},
+            {"config",wd::ui::media::publicConfig(profile,laptop)},{"brightness",QVariantMap{}}};
+        CHECK(wd::ui::media::validSnapshot(wireCopy(packet)));
+        const auto returned = sessionInventory(lost.screens,four,true);
+        CHECK(returned.missing.isEmpty() && resolve(rows,returned.screens,returned.missing) == before);
+        const auto stopped = sessionInventory(lost.screens,physical,false);
+        CHECK(stopped.missing.isEmpty() && stopped.screens == physical);
+    }
+
+    auto swapped = three;
+    swapped.swapItemsAt(0,1);
+    CHECK(sessionInventory(four,swapped,true).screens == four);
+    const auto two = sessionInventory(four,four.mid(2),true);
+    CHECK(two.missing == (QSet<int>{0,1}));
+    const auto empty = sessionInventory(two.screens,{},true);
+    CHECK(empty.missing.size() == 4 && empty.screens == four);
+    CHECK(sessionInventory(empty.screens,four,true).missing.isEmpty());
+    CHECK(sessionInventory(three,four,true).screens == four);
+    auto replacement = three;
+    replacement[1] = display(5);
+    CHECK(sessionInventory(four,replacement,true).screens == replacement);
+    replacement[1] = display(2,"different-panel");
+    CHECK(sessionInventory(four,replacement,true).screens == replacement);
+    const QVariantList duplicate{display(3,"123"),display(1,"123"),display(2,"456"),display(4)};
+    CHECK(sessionInventory(duplicate,duplicate.mid(1),true).missing == QSet<int>{0});
+    auto renamed = duplicate.mid(1);
+    renamed[1] = display(9,"456");
+    const auto tracked = sessionInventory(duplicate,renamed,true);
+    CHECK(tracked.missing == QSet<int>{0} && tracked.screens[2] == renamed[1]);
+
+    auto manual = rows;
+    auto manualLeft = manual.at(0).toMap();
+    manualLeft["screen"] = four[1].toMap()["name"];
+    manual[0] = manualLeft;
+    auto manualCenter = manual.at(1).toMap();
+    manualCenter["screen"] = four[0].toMap()["name"];
+    manual[1] = manualCenter;
+    auto live = sessionInventory(four,three,true);
+    const auto resolved = resolve(manual,live.screens,live.missing);
+    CHECK(resolved[0].toMap()["present"].toBool() && !resolved[1].toMap()["present"].toBool());
+    return 0;
+}
+
 static int remoteTests() {
     using wd::ui::Panel;
     QTemporaryDir pcPreferences, mirrorPreferences;
     CHECK(pcPreferences.isValid() && mirrorPreferences.isValid());
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, pcPreferences.path());
+    CHECK(liveInventoryTests() == 0);
     const auto beforeWindows = QGuiApplication::allWindows();
     const auto beforeWidgets = QApplication::allWidgets();
     Panel pc(nullptr, false, true);
@@ -47,6 +141,7 @@ static int remoteTests() {
     pc.setPin("1234");
     pc.setConnected(true);
     pc.setBrightness("center", 48);
+    pc.setTrayPeer("192.0.2.1");
     pc.setStatus("PC connected");
     CHECK(pc.pin().isEmpty() && pc.connected());
     for (auto* window : QGuiApplication::allWindows())
@@ -54,8 +149,8 @@ static int remoteTests() {
     QMenu* menu = nullptr;
     for (auto* widget : QApplication::allWidgets()) {
         auto* candidate = qobject_cast<QMenu*>(widget);
-        if (!beforeWidgets.contains(widget) && candidate && candidate->actions().size() == 5 &&
-            candidate->actions()[0]->text().startsWith("Wireless Dock")) menu = candidate;
+        if (!beforeWidgets.contains(widget) && candidate && candidate->actions().size() == 6 &&
+            candidate->actions()[0]->text() == "Connected  ·  192.0.2.1") menu = candidate;
     }
     CHECK(menu && !menu->actions()[0]->isEnabled() && menu->actions()[1]->isVisible());
     QSignalSpy trayDisconnect(&pc, &Panel::disconnectRequested);
@@ -63,6 +158,13 @@ static int remoteTests() {
     CHECK(trayDisconnect.count() == 1);
     pc.setConnected(false);
     CHECK(!menu->actions()[1]->isVisible());
+    CHECK(menu->actions()[0]->text()=="Mac available  ·  192.0.2.1");
+    pc.setTrayPeer({});
+    CHECK(menu->actions()[0]->text()=="Waiting for Mac");
+    QSignalSpy restart(&pc, &Panel::restartRequested);
+    CHECK(menu->actions()[4]->text()=="Restart Wireless Dock");
+    menu->actions()[4]->trigger();
+    CHECK(restart.count()==1 && !pc.settingsWindow());
     pc.change("host", "pc-private.invalid");
     pc.change("port", 49900);
     pc.change("autoConnect", true);
@@ -73,6 +175,10 @@ static int remoteTests() {
     CHECK(pc.saveAs("Studio"));
     CHECK(pc.apply());
     pc.setConnected(true);
+    QSignalSpy rebind(&pc, &Panel::settingsChanged);
+    auto* unchanged = QGuiApplication::primaryScreen();
+    unchanged->geometryChanged(unchanged->geometry());
+    CHECK(rebind.count() == 1);
     pc.setBrightness("center", 48);
     auto packet = wireCopy(pc.remoteSnapshot());
     CHECK(packet.size() == 5 && packet["profile"] == "Studio");
@@ -148,6 +254,18 @@ static int remoteTests() {
         };
         CHECK(!mirror.hasTray() && mirror.displays().isEmpty() && mirror.outputs().isEmpty());
         CHECK(!mirror.remoteLoaded() && !item("connectButton")->isEnabled());
+        mirror.setCanQueueConnection(true);
+        CHECK(item("connectButton")->isEnabled());
+        mirror.setBusy(true);
+        CHECK(item("connectButton")->isEnabled() && item("connectButton")->property("text")=="Cancel");
+        mirror.setBusy(false);
+        mirror.setCanQueueConnection(false);
+        click("tab2");
+        CHECK(item("macClipboard")->isVisible() && item("languageKey")->isEnabled());
+        CHECK(item("bringWindow")->isVisible() && item("openHere")->isVisible());
+        CHECK(item("scrollMode")->property("currentIndex")==0);
+        CHECK(!item("applyButton")->isVisible() && !item("discardButton")->isVisible());
+        click("tab0");
         auto badPacket = packet;
         badPacket["config"] = bad;
         CHECK(!mirror.loadRemote(badPacket, true));
@@ -161,6 +279,28 @@ static int remoteTests() {
         mirror.change("autoConnect", true);
         CHECK(!mirror.dirty() && !mirror.applyRemote(config, error));
         CHECK(mirror.profile() == "Studio" && mirror.displays() == pc.displays());
+        {
+            auto locked = packet;
+            auto config = locked["config"].toMap();
+            config["monitors"] = config["monitors"].toList().mid(1,1);
+            locked["config"] = config;
+            locked["screens"] = QVariantList{};
+            QSignalSpy queued(&mirror, &Panel::connectRequested);
+            QSignalSpy canceled(&mirror, &Panel::disconnectRequested);
+            CHECK(mirror.loadRemote(locked, true) && !mirror.validation().isEmpty());
+            CHECK(!item("connectButton")->isEnabled());
+            mirror.setDesktopLocked(true);
+            CHECK(item("connectButton")->isEnabled());
+            click("connectButton");
+            CHECK(queued.count() == 1);
+            mirror.setBusy(true);
+            CHECK(item("connectButton")->isEnabled() && item("connectButton")->property("text") == "Cancel");
+            click("connectButton");
+            CHECK(canceled.count() == 1);
+            mirror.setBusy(false);
+            mirror.setDesktopLocked(false);
+            CHECK(mirror.loadRemote(packet, true));
+        }
         QSignalSpy start(&mirror, &Panel::connectRequested);
         QSignalSpy stop(&mirror, &Panel::disconnectRequested);
         QSignalSpy requests(&mirror, &Panel::remoteApplyRequested);
@@ -183,10 +323,36 @@ static int remoteTests() {
         });
         CHECK(item("liveFormat0")->property("text").toString().contains("4:2:0"));
         CHECK(item("liveFormat2")->property("text").toString().contains("2×"));
-        click("perDisplay");
-        choose("presets", 4);
-        click("allDisplays");
-        CHECK(item("bitrate")->property("displayText") == "Mixed");
+        {
+            const auto prior = mirror.draft()["monitors"].toList();
+            click("display2");
+            choose("fps", 4);
+            choose("bitrate", 5);
+            choose("yuv444", 1);
+            choose("hidpi", 1);
+            const auto edited = mirror.draft()["monitors"].toList();
+            CHECK(edited[0] == prior[0] && edited[1] == prior[1] && edited[2] != prior[2]);
+            CHECK(mirror.editedRoles() == QStringList{"right"});
+            CHECK(item("draftSummary")->property("text").toString().contains("Right"));
+            CHECK(edited[2].toMap()["fps"] == 120 && edited[2].toMap()["bitrate"] == 60000000);
+            CHECK(edited[2].toMap()["yuv444"].toBool() && edited[2].toMap()["hidpi"].toBool());
+            shot("remoteIndividual");
+            mirror.edit(0,"source","windows");
+            mirror.edit(1,"fps",60);
+            const auto native = mirror.draft()["monitors"].toList()[0];
+            mirror.copyStreamSettings("right");
+            CHECK(mirror.draft()["monitors"].toList()[0] == native);
+            CHECK(mirror.draft()["monitors"].toList()[1].toMap()["fps"] == 120);
+            CHECK(mirror.loadRemote(packet, true));
+            CHECK(mirror.editedRoles().isEmpty());
+            click("display1");
+        }
+        click("allStreams");
+        choose("presets", 9);
+        CHECK(item("all_bitrate")->property("displayText") == "Mixed");
+        shot("remoteBulk");
+        click("doneStreams");
+        CHECK(item("bitrate")->property("displayText") == "90 Mbps");
         CHECK(mirror.dirty() && mirror.bitrateOnly() && mirror.bitrateIndex() == 1);
         shot("remoteMixed");
         click("applyButton");
@@ -232,22 +398,30 @@ static int remoteTests() {
         mirror.setRemoteAvailable(true);
         const auto stable = mirror.draft();
         QSignalSpy mutations(&mirror, &Panel::draftChanged);
+        click("allStreams");
         choose("presets", 2);
+        click("doneStreams");
         CHECK(mutations.count() == 1 && mirror.dirty());
         CHECK(item("totalBitrate")->property("text") == "180 Mbps total");
         for (const auto& row : mirror.draft()["monitors"].toList()) {
             CHECK(row.toMap()["fps"] == 120 && row.toMap()["bitrate"] == 60000000);
         }
         CHECK(mirror.draft()["macbook"] == stable["macbook"]);
-        choose("yuv444", 1);
-        click("perDisplay");
-        choose("hidpi2", 1);
+        click("allStreams");
+        choose("all_yuv444", 1);
+        click("doneStreams");
+        click("display2");
+        choose("hidpi", 1);
         CHECK(item("liveFormat0")->property("text").toString().contains("4:2:0"));
-        CHECK(item("yuv4440")->property("displayText") == "4:4:4");
-        CHECK(item("hidpi2")->property("displayText") == "HiDPI 2×");
-        shot("remoteIndividual");
-        click("allDisplays");
-        CHECK(item("hidpi")->property("displayText") == "Mixed");
+        CHECK(item("yuv444")->property("displayText") == "4:4:4");
+        CHECK(item("hidpi")->property("displayText") == "HiDPI 2×");
+        shot("remoteColor");
+        click("allStreams");
+        CHECK(item("all_hidpi")->property("displayText") == "Mixed");
+        click("matchSelected");
+        click("doneStreams");
+        for (const auto& entry : mirror.draft()["monitors"].toList()) CHECK(entry.toMap()["hidpi"].toBool());
+        click("display1");
         shot("remoteEditor");
         mirror.setLiveFormats({});
         CHECK(!item("liveFormat0")->isVisible());
@@ -283,10 +457,9 @@ static int remoteTests() {
                 CHECK(mirror.macIndex() == count && mirror.centerIndex() == roleIndex(rows, "center"));
             }
         }
-        click("perDisplay");
-        click("streamDisplay3");
+        click("display3");
         CHECK(w->property("activeMonitor").toInt() == 3);
-        choose("bitrate3", 5);
+        choose("bitrate", 5);
         CHECK(mirror.draft()["monitors"].toList()[3].toMap()["bitrate"] == 60000000);
         CHECK(mirror.dirty() && !mirror.loadRemote(packet));
         shot("remoteFour");
@@ -313,7 +486,9 @@ static int remoteTests() {
         click("tab0");
         const auto normal=mirror.draft()["monitors"].toList();
         CHECK(mirror.saveWorkspace("Mac",1));
+        mutations.clear();
         choose("sourcePresets",2);
+        CHECK(mutations.count() == 1);
         CHECK(mirror.draft()["monitors"].toList()[1].toMap()["source"]=="windows");
         CHECK(!mirror.saveWorkspace("Duplicate key",1));
         CHECK(mirror.saveWorkspace("Play",2));
@@ -328,15 +503,77 @@ static int remoteTests() {
         CHECK(changedRows[1].toMap()["rotation"]==normal[1].toMap()["rotation"]);
         CHECK(changedRows[1].toMap()["suspend"].toBool());
         shot("workspace");
+        mirror.discard();
+        click("tab1");
+        shot("macGeneral");
         click("tab2");
         shot("macInput");
+        mirror.change("dark",false);
+        shot("macInputLight");
+        CHECK(!mirror.dirty());
+        mirror.change("dark",true);
+        CHECK(mirror.loadWorkspace("Play"));
+        w->resize(740,510);
+        shot("compactInput");
+        click("tab0");
+        shot("compactWorkspace");
+        mirror.setIssues({{"center","Windows is unavailable"}});
+        QTest::qWait(70);
+        CHECK(item("retryOutputs")->isVisible());
+        CHECK(item("connectButton")->mapToScene(item("connectButton")->boundingRect().topRight()).x() <= w->width());
+        for (int i = 0; i < 4; ++i) {
+            auto* tab = item(QString("tab%1").arg(i));
+            auto* label = tab->property("contentItem").value<QQuickItem*>();
+            CHECK(label && !label->property("truncated").toBool());
+        }
+        shot("compactError");
+        mirror.setIssues({});
+        click("tab2");
+        w->resize(1180,850);
+        QTest::qWait(70);
+        CHECK(mirror.controls()["macClipboard"] == 1 && mirror.controls()["languageKey"] == 3);
+        CHECK(mirror.controls()["scrollSpeed"] == 100 && mirror.controls()["scrollAcceleration"] == 20);
+        CHECK(mirror.controls()["sideEdges"] == 1);
+        const auto displayDraft=mirror.draft();
+        const bool displayDirty=mirror.dirty();
+        click("sideEdges");
+        CHECK(mirror.controls()["sideEdges"] == 0 && mirror.dirty()==displayDirty && mirror.draft()==displayDraft);
+        click("macClipboard");
+        choose("languageKey", 1);
+        choose("scrollMode",1);
+        CHECK(!mirror.controls()["precisionScroll"].toBool() && !mirror.controls()["scrollSteps"].toBool());
+        choose("scrollMode",2);
+        CHECK(mirror.controls()["bringWindow"]==1 && mirror.controls()["openHere"]==1);
+        mirror.setControl("openHere",0);
+        mirror.setControl("bringWindow",0);
+        CHECK(mirror.dirty()==displayDirty && mirror.draft()==displayDraft);
+        item("scrollSpeed")->forceActiveFocus();
+        QTest::keyClick(w, Qt::Key_Right);
+        item("scrollAcceleration")->forceActiveFocus();
+        QTest::keyClick(w, Qt::Key_Left);
+        CHECK(mirror.controls()["macClipboard"] == 0 && mirror.controls()["languageKey"] == 1);
+        CHECK(mirror.controls()["scrollSpeed"] == 101 && mirror.controls()["scrollAcceleration"] == 19);
+        CHECK(mirror.controls()["scrollSteps"] == 1);
+        const auto controls = mirror.controls();
+        mirror.setControl("scrollSpeed", 24);
+        mirror.setControl("scrollAcceleration", 101);
+        mirror.setControl("scrollSteps", 2);
+        mirror.setControl("languageKey", 4);
+        mirror.setControl("macClipboard", -1);
+        mirror.setControl("unknown", 1);
+        CHECK(mirror.controls() == controls);
         mirror.removeWorkspace("Play");
         CHECK(mirror.workspaces()==QStringList{"Mac"});
         mirror.discard();
         mirror.setStats("PC stats");
         click("tab3");
         CHECK(item("stats")->property("text") == "PC stats");
+#ifdef Q_OS_MACOS
+        CHECK(mirror.settingsWindow() == w);
+        QTest::keySequence(w, QKeySequence::Close);
+#else
         w->close();
+#endif
         QTest::qWait(30);
         CHECK(!w->isVisible() && stop.count() == 1);
     }
@@ -348,6 +585,12 @@ static int remoteTests() {
     const auto body=saved.readAll();
     CHECK(!body.contains("pc-private.invalid") && !body.contains("hotkeys") && !body.contains("trusted"));
     Panel restored(nullptr,true);
+    CHECK(restored.controls()["macClipboard"] == 0 && restored.controls()["languageKey"] == 1);
+    CHECK(restored.controls()["scrollSpeed"] == 101 && restored.controls()["scrollAcceleration"] == 19);
+    CHECK(restored.controls()["scrollSteps"] == 1);
+    CHECK(restored.controls()["precisionScroll"] == 0);
+    CHECK(restored.controls()["openHere"] == 0 && restored.controls()["bringWindow"] == 0);
+    CHECK(restored.controls()["sideEdges"] == 0);
     CHECK(restored.workspaces()==QStringList{"Mac"} && restored.workspaceShortcut("Mac")==1);
     return 0;
 }
@@ -364,7 +607,7 @@ int main(int argc, char** argv) {
         screens.write(R"({"screens":[
           {"name":"Center","x":0,"y":0,"width":1920,"height":1080},
           {"name":"Left","x":-1920,"y":0,"width":1920,"height":1080},
-          {"name":"Right","x":1920,"y":0,"width":1920,"height":1080}
+          {"name":"Right","x":1920,"y":0,"width":1080,"height":1920}
         ]})");
         screens.close();
         // Qt splits platform options on ':', including a Windows drive letter.
@@ -373,6 +616,11 @@ int main(int argc, char** argv) {
         qputenv("QT_QPA_PLATFORM", "offscreen:configfile=screens.json");
     } else qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
+#ifdef Q_OS_WIN
+    // The offscreen platform uses Qt's font directory instead of DirectWrite.
+    if (qEnvironmentVariableIsEmpty("QT_QPA_FONTDIR"))
+        qputenv("QT_QPA_FONTDIR", qgetenv("WINDIR") + "/Fonts");
+#endif
     QApplication app(argc, argv);
     CHECK(QDir::setCurrent(workingDirectory));
     if (three && QGuiApplication::screens().size() != 3) {
@@ -417,9 +665,16 @@ int main(int argc, char** argv) {
             CHECK(monitor(1)["screen"] == "Center");
             CHECK(monitor(2)["screen"] == "Right" && monitor(2)["enabled"].toBool());
             CHECK(panel.presetIndex() == 2);
-            CHECK(panel.displays()[2].toMap()["orientation"] == 0);
+            CHECK(panel.displays()[2].toMap()["orientation"] == 90);
             CHECK(monitor(2)["rotation"] == 90 && monitor(2)["width"] == 1080 && monitor(2)["height"] == 1920);
             CHECK(panel.draftValidation().isEmpty());
+            click("display2");
+            click("width");
+            QTest::keyClick(w, Qt::Key_A, Qt::ControlModifier);
+            for (auto key : {Qt::Key_1, Qt::Key_2, Qt::Key_0, Qt::Key_0}) QTest::keyClick(w,key);
+            click("display1");
+            CHECK(monitor(2)["width"] == 1200 && monitor(1)["width"] == 1920);
+            panel.discard();
             panel.edit(0, "screen", "Right");
             CHECK(monitor(2)["screen"] == "Right" && !panel.draftValidation().isEmpty());
             panel.edit(2, "screen", "Right");
@@ -497,9 +752,12 @@ int main(int argc, char** argv) {
             panel.setBrightness("center", 54);
             CHECK(slider->isVisible() && item("brightnessPercent")->property("text") == "54%");
             screenshot("brightness");
-            click("perDisplay");
             CHECK(!panel.dirty());
-            auto chooseRate = [&](int row) { choose("presets", row+3); };
+            auto chooseRate = [&](int row) {
+                click("allStreams");
+                choose("presets", row+8);
+                click("doneStreams");
+            };
             const auto beforeRate=panel.settings();
             panel.preset(4);
             panel.edit(1,"yuv444",true);
@@ -521,7 +779,7 @@ int main(int argc, char** argv) {
             CHECK(panel.bitrateOnly() && panel.presetIndex()==2 && !changed.count());
             CHECK(panel.brightness()["center"]==54);
             screenshot("bitrate");
-            choose("bitrate1", 12);
+            choose("bitrate", 12);
             CHECK(item("customRateValue")->hasActiveFocus());
             QTest::keyClick(w,Qt::Key_A,Qt::ControlModifier);
             QTest::keyClick(w,Qt::Key_8);
@@ -530,11 +788,12 @@ int main(int argc, char** argv) {
             QTest::qWait(50);
             CHECK(monitor(1)["bitrate"]==87000000 && panel.bitrateIndex()==4);
             CHECK(panel.bitrateOnly() && beforeRate==panel.settings());
-            click("allDisplays");
-            CHECK(item("bitrate")->property("displayText") == "Mixed");
-            choose("fps", 4);
+            click("allStreams");
+            CHECK(item("all_bitrate")->property("displayText") == "Mixed");
+            choose("all_fps", 4);
             CHECK(monitor(1)["bitrate"] == 87000000 && monitor(0)["bitrate"] == 45000000);
-            choose("bitrate", 5);
+            choose("all_bitrate", 5);
+            click("doneStreams");
             for (int i : {0, 1, 2}) CHECK(monitor(i)["bitrate"] == 60000000 && monitor(i)["fps"] == 120);
             CHECK(item("totalBitrate")->property("text") == "180 Mbps total");
             CHECK(monitor(2)["rotation"] == 90 && monitor(2)["screen"] == "Right");
@@ -544,17 +803,20 @@ int main(int argc, char** argv) {
             QTest::mousePress(w, Qt::LeftButton, Qt::NoModifier, startSlider);
             for (int dx = 1; dx <= 35; ++dx)
                 QTest::mouseMove(w, startSlider + QPoint(dx,0), 2);
-            CHECK(dimmer.count() == 0);
+            CHECK(dimmer.count() >= 1 && dimmer.count() < 5);
+            const int preview = slider->property("amount").toInt();
+            CHECK(preview > 54 && item("brightnessPercent")->property("text") == QString::number(preview) + "%");
             QTest::mouseRelease(w, Qt::LeftButton, Qt::NoModifier, startSlider + QPoint(35,0));
             QTest::qWait(50);
-            CHECK(dimmer.count() == 1 && dimmer[0][0] == "center");
-            CHECK(dimmer[0][1].toInt() > 54 && dimmer[0][1].toInt() <= 100);
-            CHECK(item("brightnessPercent")->property("text") == "54%");
+            CHECK(dimmer.last()[0] == "center" && dimmer.last()[1].toInt() == preview);
+            CHECK(item("brightnessPercent")->property("text") == QString::number(preview) + "%");
+            panel.setBrightness("center", preview);
+            dimmer.clear();
             panel.setBrightness("center", 72);
             CHECK(item("brightnessPercent")->property("text") == "72%");
             slider->forceActiveFocus();
             QTest::keyClick(w, Qt::Key_Right);
-            CHECK(dimmer.count() == 2 && dimmer[1][0] == "center" && dimmer[1][1] == 73);
+            CHECK(dimmer.count() == 1 && dimmer[0][0] == "center" && dimmer[0][1] == 73);
             panel.setBrightness("right", 0);
             click("display2");
             CHECK(slider->isVisible() && item("brightnessPercent")->property("text") == "0%");
@@ -567,7 +829,7 @@ int main(int argc, char** argv) {
             panel.edit(2, "screen", "Left");
             CHECK(!slider->isVisible());
             panel.requestBrightness("right", 45);
-            CHECK(dimmer.count() == 2);
+            CHECK(dimmer.count() == 1);
             panel.discard();
             CHECK(slider->isVisible());
             panel.setBrightness("right", -1);
@@ -650,10 +912,10 @@ int main(int argc, char** argv) {
             CHECK(changed.count() == 2 && applied.count() == 2);
             screenshot("three120");
             const auto prior = panel.settings();
-            click("perDisplay");
             auto selectMode = [&](int role, int mode) {
-                choose(QString("yuv444%1").arg(role), mode & 1);
-                choose(QString("hidpi%1").arg(role), mode >> 1);
+                click(QString("display%1").arg(role));
+                choose("yuv444", mode & 1);
+                choose("hidpi", mode >> 1);
             };
             for (int i : {0, 1, 2}) {
                 CHECK(monitor(i)["yuv444"].typeId() == QMetaType::Bool && !monitor(i)["yuv444"].toBool());
@@ -666,16 +928,16 @@ int main(int argc, char** argv) {
             CHECK(panel.draftValidation().isEmpty() && panel.draft()["codec"] == 0);
             screenshot("textQuality");
             click("display0");
-            CHECK(item("yuv4440")->property("currentIndex") == 0);
+            CHECK(item("yuv444")->property("currentIndex") == 0);
             selectMode(0, 1);
             CHECK(monitor(0)["yuv444"].toBool() && !monitor(0)["hidpi"].toBool());
             click("display1");
             selectMode(1, 2);
             CHECK(!monitor(1)["yuv444"].toBool() && monitor(1)["hidpi"].toBool());
             click("display3");
-            CHECK(!item("rotation")->isVisible() && item("yuv4442")->isVisible());
+            CHECK(!item("rotation")->isVisible() && !item("yuv444")->isVisible());
             click("display2");
-            CHECK(item("yuv4442")->property("currentIndex") == 1 && item("hidpi2")->property("currentIndex") == 1);
+            CHECK(item("yuv444")->property("currentIndex") == 1 && item("hidpi")->property("currentIndex") == 1);
             for (int codec : {1, 3}) {
                 panel.change("codec", codec);
                 CHECK(!item("applyButton")->isEnabled());
@@ -732,7 +994,9 @@ int main(int argc, char** argv) {
         CHECK(panel.draft() == beforeDisabled);
         choose("fps", 3);
         CHECK(monitor(0)["fps"] == 90);
+        click("allStreams");
         choose("presets", 2);
+        click("doneStreams");
         CHECK(monitor(0)["fps"] == 120 && monitor(0)["bitrate"] == 60000000);
         panel.preset(4);
         CHECK(monitor(0)["fps"] == 240 && panel.draft()["codec"] == 2);

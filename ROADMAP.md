@@ -3,7 +3,7 @@
 ## Next hardware checks
 
 - **Input and focus** · With Accessibility enabled, test a physical mouse
-  drag between landscape and portrait displays, English and Russian keyboard
+  drag between landscape and portrait displays, multiple keyboard
   layouts, the Windows key, Alt+Tab and F9–F12. The input tests cover
   coordinate transforms, rotations and event construction.
 - **A full day of use** · Compare 60 / 120 / 60 FPS with 90 FPS on all

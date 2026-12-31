@@ -43,6 +43,17 @@ Both tests start with left and center, add right, remove left, then stop. They
 check that retained screens keep their IDs and compare the final layout with
 the initial snapshot.
 
+For the Hybrid TV regression, start with only the built-in panel active.
+Use a full project build with Qt and testing enabled. This manual probe
+creates three 1080p displays at 120 Hz and switches a fourth virtual display
+from 1080p to 4K at 60, 120 and 144 Hz and back. It checks the other three display IDs
+and verifies the original layout after cleanup. It does not stream video.
+
+```sh
+cmake --build build/dock --target wd-tv-probe
+build/dock/mac-host/displays/wd-tv-probe --exercise-4k
+```
+
 ## Host integration
 
 Use `add_subdirectory(mac-host/displays)` and link the host against
@@ -99,6 +110,25 @@ resolution or track order. The manager checks the vendor, product, serial and
 UUID of each native device, and rejects duplicate capture sources. Numeric
 display IDs are valid only for the current session.
 
+WindowServer can select 1080p by default even if the virtual display
+advertises 4K. On a mismatch the manager looks up the requested logical
+size, backing size and refresh rate on the owned display. It selects a
+matching mode in an app-scoped transaction and verifies the active mode
+before placement. Physical and borrowed screens are never switched.
+
+An owned virtual output can also be registered without joining the desktop.
+During setup, a newly created unlisted output gets up to 1.5 seconds
+to join while macOS finishes applying the initial configuration. An
+already listed screen proceeds immediately. If the screen is still
+offline, the host checks ownership and uses the optional SkyLight
+`SLSConfigureDisplayIndependentOutput` symbol to request desktop extension
+for that output only. The extension uses the login session scope because
+the next layout transaction can reverse an app-only extension. The virtual
+display itself is owned by the host and disappears on release. The host
+never edits the WindowServer preferences file. This private interface can change with
+macOS. When it cannot recover an output, a live session reports the role
+as unavailable and keeps the remaining displays.
+
 `DisplaySpec::fps` requests a refresh rate. When CoreGraphics reports a rate,
 the manager accepts a difference of up to 0.25 Hz. A zero value means unknown.
 If `CGDisplayCopyDisplayMode` returns null for an owned screen, the manager
@@ -115,8 +145,11 @@ path when both endpoints support live layout updates.
 
 For a new profile or a larger topology change, stop affected captures, call
 `update(specs)` and bind the streams to the returned IDs. The manager reuses
-healthy native displays with matching roles and modes. Validation runs before
-any devices change. A failure while applying a valid profile triggers cleanup.
+healthy native displays with matching roles and modes. Refresh-only changes
+can update the existing virtual device. Validation runs before any devices
+change. With an optional `DisplayIssues` result, errors creating a single
+device no longer tear down its neighbors. Without it, strict verification
+and full cleanup still apply.
 
 The manager verifies positions and primary status after committing a layout.
 On undock it releases the screens it owns. If the original UUIDs, logical
@@ -124,10 +157,11 @@ sizes and mirroring state still match, it restores the initial positions by
 UUID. If the topology has changed, macOS determines the remaining layout.
 Individual application windows may stay in new positions.
 
-[CoreGraphics app-scoped transactions](https://developer.apple.com/documentation/coregraphics/cgconfigureoption/forapponly)
-last for the lifetime of the process. After a crash, WindowServer handles the
-return to the login session's configuration. The manager leaves permanent
-display settings and sleep policy unchanged.
+Placement and mode selection use
+[CoreGraphics app-scoped transactions](https://developer.apple.com/documentation/coregraphics/cgconfigureoption/forapponly).
+After a crash, WindowServer handles the return to the login session's
+configuration. The manager never requests a permanent configuration
+or changes the sleep policy.
 
 ## BetterDisplay and other implementations
 

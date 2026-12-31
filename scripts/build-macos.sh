@@ -1,6 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+version_line="$(cat VERSION)"
+[[ "$version_line" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]{0,3}$ ]] || { echo 'Invalid VERSION' >&2; exit 2; }
+version="${version_line%+*}"
+build="${version_line##*+}"
+if [[ -n "${WD_BUILD_NUMBER:-}" && "$WD_BUILD_NUMBER" != "$build" ]]; then
+    echo 'WD_BUILD_NUMBER conflicts with the shared VERSION file.' >&2
+    exit 2
+fi
 release=false
 host_only=false
 for option in "$@"; do
@@ -12,9 +20,8 @@ for option in "$@"; do
 done
 if $release; then
     : "${WD_TEAM_ID:?Set WD_TEAM_ID to the approved Apple Developer Team ID}"
-    : "${WD_BUILD_NUMBER:?Set WD_BUILD_NUMBER to a new positive build number}"
-    if [[ ! "$WD_TEAM_ID" =~ ^[A-Z0-9]{10}$ || ! "$WD_BUILD_NUMBER" =~ ^[1-9][0-9]{0,3}$ ]]; then
-        echo 'Invalid team ID or build number.' >&2
+    if [[ ! "$WD_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+        echo 'Invalid team ID.' >&2
         exit 2
     fi
     # Never silently fall back to another developer team or an ad hoc build.
@@ -26,14 +33,15 @@ if $release; then
     fi
 fi
 prefix="$(brew --prefix)"
-cmake -S . -B build/dock -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
-  -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_BUILD_TYPE=Release -DWD_RENDER_TESTS=ON
+build_dir="${WD_BUILD_DIR:-build/dock}"
+cmake -S . -B "$build_dir" -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+  -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DWD_RENDER_TESTS=ON -DWD_UI_TESTS=ON
 if $host_only; then
-    cmake --build build/dock --target WirelessDockHost wd_display_tests wd-display-probe wd-capture-tests wd-capture-probe wd_wire_test wd_pairing_test wd_tls_test --parallel 6
-    ctest --test-dir build/dock --output-on-failure -R 'display|capture|wire|pairing|tls'
+    cmake --build "$build_dir" --target WirelessDockHost wd_display_tests wd-display-probe wd-capture-tests wd-capture-probe wd_wire_test wd_pairing_test wd_tls_test --parallel 6
+    ctest --test-dir "$build_dir" --output-on-failure -R 'display|capture|wire|pairing|tls'
 else
-    cmake --build build/dock --parallel 6
-    ctest --test-dir build/dock --output-on-failure
+    cmake --build "$build_dir" --parallel 6
+    ctest --test-dir "$build_dir" --output-on-failure
 fi
 stage="$(mktemp -d "$PWD/build/deploy.XXXXXX")"
 echo "Package stage $stage"
@@ -42,20 +50,25 @@ app="$stage/Wireless Dock Host.app"
 if ! $release; then app="$stage/Wireless Dock Host Dev.app"; fi
 # Do not leave a second selectable copy in Launch Services if deployment fails.
 trap 'if [[ -d "$app" ]]; then mv "$app" "$app.inactive"; fi' EXIT
-ditto build/dock/mac-host/WirelessDockHost.app "$app"
+ditto "$build_dir/mac-host/WirelessDockHost.app" "$app"
+if LC_ALL=C grep -aE -- '--check-handoff|--trial|Handoff suite passed=' "$app/Contents/MacOS/WirelessDockHost" >/dev/null; then
+    echo 'Refusing to package the handoff or streaming test harness.' >&2
+    exit 1
+fi
+test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$build"
+test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
 if $release; then
     plutil -replace CFBundleIdentifier -string local.wirelessdock.Host "$app/Contents/Info.plist"
     plutil -replace CFBundleURLTypes.0.CFBundleURLSchemes.0 -string local.wirelessdock.host "$app/Contents/Info.plist"
-    plutil -replace CFBundleVersion -string "$WD_BUILD_NUMBER" "$app/Contents/Info.plist"
-    version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
     mkdir -p dist/releases
-    out="$PWD/dist/releases/WirelessDock-Host-$version-$WD_BUILD_NUMBER-arm64.dmg"
+    out="$PWD/dist/releases/WirelessDock-Host-$version-$build-arm64.dmg"
     if [[ -e "$out" ]]; then echo "Release already exists: $out" >&2; exit 1; fi
 else
     plutil -replace CFBundleName -string 'Wireless Dock Host Dev' "$app/Contents/Info.plist"
     test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = local.wirelessdock.Host.Development
-    mkdir -p dist/development
-    out="$PWD/dist/development/WirelessDock-Host-Dev-arm64.dmg"
+    dev_dir="${WD_DEV_OUTPUT_DIR:-$PWD/dist/development}"
+    mkdir -p "$dev_dir"
+    out="$dev_dir/WirelessDock-Host-Dev-arm64.dmg"
 fi
 plugins="$(qmake -query QT_INSTALL_PLUGINS)"
 extra=()
@@ -189,6 +202,7 @@ fi
 mv "$stage/panel.log" "$stage.panel.log"
 ln -s /Applications "$stage/Applications"
 cp LICENSE "$stage/LICENSE.txt"
+cp -R licenses "$stage/licenses"
 image="$stage.dmg"
 hdiutil create -quiet -volname 'Wireless Dock' -fs HFS+ -srcfolder "$stage" -format UDZO "$image"
 if $release; then

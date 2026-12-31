@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <memory>
+#include <functional>
 class QMenu;
 class QString;
 namespace wd {
@@ -10,8 +11,7 @@ class Workspace {
     struct Impl;
     std::unique_ptr<Impl> d;
 public:
-    Workspace(Host&,ui::Panel&,QMenu&);
+    Workspace(Host&,ui::Panel&,QMenu&,std::function<void(QString)>);
     ~Workspace();
-    QString focusStatus() const;
 };
 }

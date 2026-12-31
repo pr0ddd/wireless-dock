@@ -17,7 +17,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$exe=Join-Path $root 'build\windows-client\WirelessDockClient.exe'
+$exe=Join-Path $root 'build\windows-client\wd_client_trial.exe'
 if(!(Test-Path -LiteralPath $exe)){throw "No trial executable at $exe"}
 if($PipeName){
     $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$PipeName,[IO.Pipes.PipeDirection]::Out)

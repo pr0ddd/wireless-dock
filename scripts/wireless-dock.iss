@@ -10,11 +10,15 @@
   #error AppVersion missing
 #endif
 
+#ifndef BuildNumber
+  #error BuildNumber missing
+#endif
+
 [Setup]
 AppId={{678750C7-B2AB-4DBB-B176-AC3BB64C5858}
 AppName=Wireless Dock
-AppVersion={#AppVersion}
-VersionInfoVersion={#AppVersion}.0
+AppVersion={#AppVersion}+{#BuildNumber}
+VersionInfoVersion={#AppVersion}.{#BuildNumber}
 AppPublisher=Wireless Dock
 UninstallDisplayIcon={app}\WirelessDockClient.exe
 DefaultDirName={localappdata}\Programs\Wireless Dock
@@ -25,7 +29,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 OutputDir={#OutDir}
-OutputBaseFilename=WirelessDockSetup-{#AppVersion}-x64
+OutputBaseFilename=WirelessDockSetup-{#AppVersion}-{#BuildNumber}-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -35,7 +39,6 @@ LicenseFile={#StageDir}\LICENSE.txt
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
-Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

@@ -2,7 +2,7 @@
 // Explicit local integration check for a signed host. No sockets, clipboard,
 // file output or input forwarding. Only the probe's own windows are included.
 #include "../mac-host/focus_panel.hpp"
-#include "../mac-host/pointer_capture.hpp"
+#include "../shared/pointer_layout.hpp"
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -62,13 +62,9 @@ int checkHandoff(QGuiApplication& app){
         }
         const auto display=CGMainDisplayID();
         if(!CGDisplayIsBuiltin(display) || NSEvent.pressedMouseButtons) return 3;
-        const auto screen=NSScreen.screens.firstObject;
         const auto r=app.primaryScreen()->geometry();
         const auto original=QCursor::pos();
-        const auto target=wd::FocusPanel::guardPoint(r,NSMinY(screen.visibleFrame)>NSMinY(screen.frame));
-        const int x=std::clamp(target.x()-24,0,r.width()-48),y=std::clamp(target.y()-24,0,r.height()-48);
-        const auto area=CGRectMake(x,y,48,48);
-        NSPanel* tile=[[NSPanel alloc] initWithContentRect:NSMakeRect(x,r.height()-y-48,48,48)
+        NSPanel* tile=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,48,48)
             styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
             backing:NSBackingStoreBuffered defer:NO];
         tile.level=NSStatusWindowLevel;
@@ -91,12 +87,15 @@ int checkHandoff(QGuiApplication& app){
         }
         SCContentFilter* filter=ownWindows;
         wd::FocusPanel panel;
-        auto crossing=[&](int height){
-            place(target);[NSCursor.arrowCursor set];pump(80);
+        auto crossing=[&](QPoint exitPoint){
+            const auto target=exitPoint;
+            const int x=std::clamp(target.x()-24,0,r.width()-48),y=std::clamp(target.y()-24,0,r.height()-48);
+            const auto area=CGRectMake(x,y,48,48);
+            [tile setFrameOrigin:NSMakePoint(x,r.height()-y-48)];
+            const QPoint calibration(x+14,y+14);
+            place(calibration);[NSCursor.arrowCursor set];pump(80);
             const auto before=sample(filter,area);
-            const QPoint exitPoint(0,height);
             place(exitPoint);
-            if(!wd::PointerCapture::postLocalMove(exitPoint)) return false;
             pump(80);
             if((QCursor::pos()-exitPoint).manhattanLength()>2){
                 fprintf(stderr,"Pointer moved before acquisition\n");return false;
@@ -109,14 +108,20 @@ int checkHandoff(QGuiApplication& app){
             };
             panel.input=[](auto){};
             panel.motion=[&](QPointF d,bool){travel+=d;};
-            panel.show(r);
-            QElapsedTimer timeout;timeout.start();
+            QEventLoop acquisition;
             bool acquired=false;
-            while(!lost && timeout.elapsed()<800){
-                if((acquired=panel.acquire())) break;
-                pump(5);
+            panel.ready=[&]{
+                QMetaObject::invokeMethod(&acquisition,[&]{
+                    if((acquired=panel.acquire())) acquisition.quit();
+                },Qt::QueuedConnection);
+            };
+            panel.show(r);
+            if(!(acquired=panel.acquire())){
+                QTimer::singleShot(800,&acquisition,&QEventLoop::quit);
+                acquisition.exec();
             }
-            const bool ready=acquired && panel.hidden() && panel.relative() && panel.key() &&
+            panel.ready={};
+            const bool ready=acquired && panel.foreground() && panel.hidden() && panel.relative() && panel.key() &&
                              panel.exclusive();
             if(!ready){
                 fprintf(stderr,"Handoff unavailable active=%d key=%d exclusive=%d\n",
@@ -129,10 +134,8 @@ int checkHandoff(QGuiApplication& app){
             const int initial=sample(filter,area);
             pump(15);
             const bool clean=travel.isNull();
-            // Feed only this isolated panel, without posting any Windows input.
-            // Recreate a queued event, a delayed warp and a physical reversal.
             panel.replayMotion({-3,0});
-            panel.replayMotion(QPointF(target-exitPoint)+QPointF(-6,0));
+            panel.replayMotion({-6,0});
             panel.replayMotion({2,1});
             const int moving=sample(filter,area);
             pump(45);
@@ -143,18 +146,18 @@ int checkHandoff(QGuiApplication& app){
                 fprintf(stderr,"hold active=%d key=%d exclusive=%d guard=%d motion=%.0f/%.0f\n",
                         NSApp.isActive,panel.key(),panel.exclusive(),(QCursor::pos()-target).manhattanLength(),
                         travel.x(),travel.y());
-            const auto landing=exitPoint+QPoint(4,0);
+            const auto landing=wd::desk::insetPoint(r,exitPoint,4);
             panel.hide(landing);
             const auto immediate=(QCursor::pos()-landing).manhattanLength();
             pump(50);
             const auto distance=(QCursor::pos()-landing).manhattanLength();
             const bool returned=distance<=2 &&
                                 !panel.hidden() && !panel.relative() && !panel.exclusive();
-            place(target);[NSCursor.arrowCursor set];pump(65);
+            place(calibration);[NSCursor.arrowCursor set];pump(65);
             const int after=sample(filter,area);
             if(!returned || after<8)
                 fprintf(stderr,"return error=%d/%d control error=%d\n",immediate,distance,
-                        (QCursor::pos()-target).manhattanLength());
+                        (QCursor::pos()-calibration).manhattanLength());
             const bool calibrated=before>=8 && after>=8 && before<=1500 && after<=1500;
             const bool invisible=initial>=0 && initial<4 && moving>=0 && moving<4 && settled>=0 && settled<4;
             const bool ok=calibrated && ready && held && !lost && exact && returned && invisible;
@@ -165,7 +168,8 @@ int checkHandoff(QGuiApplication& app){
         };
         bool passed=true;
         for(int y:{r.height()/2,r.height()/5,4*r.height()/5}){
-            if(!crossing(y)) passed=false;
+            for(int x:{r.left(),r.right()})
+                if(!crossing({x,y})) passed=false;
         }
         [tile orderOut:nil];place(original);
         fprintf(stderr,"Handoff suite passed=%d\n",passed);

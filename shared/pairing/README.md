@@ -1,14 +1,14 @@
 # Wireless Dock pairing
 
-[Restore the forks](../../README.md#building-from-source) to inspect the source paths below.
+The [fork sources](../../third_party/README.md) are included in this checkout.
 
 The Windows client displays a four-digit PIN. Enter it on the Mac to authorize
 the PC. One pairing covers all displays in the session. On later connections,
 both endpoints check the saved certificate fingerprints.
 
 The client uses the GameStream Gen 7 functions `LiAllocatePairingContext`
-and `LiNextPairingStep` from `moonlight-common-c/src/Pairing.c`.
-The server adapter in `sunshine/src/dock/pairing/server.cpp` follows the
+and `LiNextPairingStep` from `third_party/moonlight-common-c/src/Pairing.c`.
+The server adapter in `third_party/sunshine/src/dock/pairing/server.cpp` follows the
 pairing sequence in Sunshine's `nvhttp.cpp`.
 The pairing target compiles Sunshine's `crypto.cpp`
 directly. The three upstream repositories include GPLv3 license texts.
@@ -73,8 +73,8 @@ fails. The application preserves the existing record.
 5. On an exception, close the connection and discard both pairing contexts.
    Start a new attempt with a new PIN. Never log the PIN or handshake payloads.
 
-The host (`sunshine/src/dock/host.cpp`) and
-client (`moonlight-qt/app/dock/session/client.cpp`) session managers
+The host (`third_party/sunshine/src/dock/host.cpp`) and
+client (`third_party/moonlight-qt/app/dock/session/client.cpp`) session managers
 handle timeouts, concurrent requests, retry limits, authorization, reconnection
 and revocation. The host allows one control connection at a time, gives the
 user 90 seconds to enter the PIN and spaces new pairing attempts at least
@@ -85,7 +85,7 @@ five seconds apart.
 Run these commands from the `wireless-dock` root after preparing the
 [build tree](../../BUILD_MACOS.md). The standalone target needs CMake 3.21+,
 Qt 6.4+ with the OpenSSL plugin, OpenSSL 3, Expat, a C++20 compiler and the
-`moonlight-common-c` submodules.
+included ENet and nanors sources.
 
 ```sh
 cmake -S shared/pairing -B build/pairing -DCMAKE_BUILD_TYPE=Release \

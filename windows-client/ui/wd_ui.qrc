@@ -1,6 +1,34 @@
 <RCC>
   <qresource prefix="/wirelessdock">
+    <file>qmldir</file>
+    <file>DisplayInspector.qml</file>
+    <file>DisplaysPage.qml</file>
+    <file>EditorSheets.qml</file>
+    <file>GeneralSettings.qml</file>
+    <file>MacInputSettings.qml</file>
     <file>Main.qml</file>
     <file>ScreenMap.qml</file>
+    <file>ScrollPane.qml</file>
+    <file>StreamFields.qml</file>
+    <file>StreamSheet.qml</file>
+    <file>Theme.qml</file>
+    <file>controls/ButtonBase.qml</file>
+    <file>controls/Caption.qml</file>
+    <file>controls/Check.qml</file>
+    <file>controls/Field.qml</file>
+    <file>controls/FieldBox.qml</file>
+    <file>controls/Gap.qml</file>
+    <file>controls/Group.qml</file>
+    <file>controls/IconAction.qml</file>
+    <file>controls/LabelText.qml</file>
+    <file>controls/Level.qml</file>
+    <file>controls/Note.qml</file>
+    <file>controls/NumberField.qml</file>
+    <file>controls/Pick.qml</file>
+    <file>controls/Rule.qml</file>
+    <file>controls/SettingsRow.qml</file>
+    <file>controls/Sheet.qml</file>
+    <file>controls/Title.qml</file>
+    <file>WindowsKeyboard.qml</file>
   </qresource>
 </RCC>

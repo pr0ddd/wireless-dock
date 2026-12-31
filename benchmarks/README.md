@@ -1,5 +1,8 @@
 # Benchmarks on the M4 Pro and RTX 4090
 
+The [Hybrid TV regression checks](hybrid-tv.md) cover virtual 4K modes,
+channel continuity during display changes and the separate disconnect crash.
+
 The [frame drop study](drop-analysis.md) measures three simultaneous HEVC
 4:4:4 streams at 120 FPS and 60 Mbps each. It uses a different profile
 from the bitrate comparison below.
@@ -53,7 +56,7 @@ The [interval data](rate-study.csv) comes from the complete run. The first
 attempt was excluded because the test window closed after 25 seconds.
 
 To repeat the study, save targets of 75/150/75 Mbps for the three displays,
-then launch the client with `--connect --rate-study`. The first block starts
+then launch the separate `wd_client_benchmark` target with `--connect --rate-study`. The first block starts
 after 10 seconds. During that countdown, start the scrolling test on the
 active virtual displays on the Mac. Double-click the pattern to close it early.
 

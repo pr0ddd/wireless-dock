@@ -1,0 +1,29 @@
+Wireless Dock
+https://github.com/pr0ddd/wireless-dock
+
+Wireless Dock code is distributed under GNU GPL version 3 only.
+See LICENSE.txt and the source archive for the matching release.
+Preserve upstream notices and the licenses for any bundled libraries.
+
+Modified components
+Sunshine, https://github.com/LizardByte/Sunshine (GPLv3)
+Moonlight Qt, https://github.com/moonlight-stream/moonlight-qt (GPLv3)
+Moonlight Common C, https://github.com/moonlight-stream/moonlight-common-c
+(GPLv3 with upstream additional permission)
+ENet, https://github.com/cgutman/enet (MIT)
+nanors, https://github.com/sleepybishop/nanors (MIT)
+Source revisions and changes are listed in third_party/README.md.
+
+Runtime components vary by platform
+Qt 6, The Qt Company and contributors, https://www.qt.io/ (LGPLv3 or GPLv3
+for the modules used, subject to the applicable module notices)
+FFmpeg, FFmpeg developers, https://ffmpeg.org/ (LGPL or GPL depending
+on build options, see the dependencies for the specific release)
+OpenSSL, The OpenSSL Project, https://www.openssl.org/ (Apache 2.0)
+dav1d, VideoLAN and contributors, https://code.videolan.org/videolan/dav1d
+(BSD 2-Clause, Windows)
+Expat, Expat developers, https://libexpat.github.io/ (MIT, Windows)
+
+Source and build instructions belong with the exact binaries.
+Qt and FFmpeg can include additional third-party components. Check the
+runtime inventory, module notices and matching source before distribution.

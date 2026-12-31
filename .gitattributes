@@ -1,0 +1,7 @@
+third_party/** linguist-vendored
+docs/media/** -diff binary
+*.png binary
+*.ico binary
+*.jpg binary
+*.gif binary
+*.mp4 binary

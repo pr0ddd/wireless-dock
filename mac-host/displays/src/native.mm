@@ -37,6 +37,9 @@
 - (instancetype)initWithDescriptor:(id<WDDescriptor>)descriptor;
 - (BOOL)applySettings:(id<WDSettings>)settings;
 - (unsigned)displayID;
+- (unsigned)vendorID;
+- (unsigned)productID;
+- (unsigned)serialNum;
 @end
 
 namespace wd {
@@ -122,6 +125,29 @@ detail::Device detail::createNative(const DisplaySpec& spec) {
         return {{spec, [display displayID]}, display};
     } @catch (NSException* e) {
         throw std::runtime_error("Virtual display API exception: " + std::string(e.name.UTF8String));
+    }
+}
+
+bool detail::ownsNativeDisplay(const Device& device) {
+    // In independent output mode Quartz may not yet publish the EDID.
+    // Check the retained CGVirtualDisplay itself before trying to extend it.
+    id<WDDisplay> display = device.owner;
+    const auto& active = device.active;
+    return display && active.id && [display displayID] == active.id &&
+           [display vendorID] == dockVendor && [display productID] == product(active.spec.role) &&
+           [display serialNum] == serial(active.spec.role);
+}
+
+bool detail::updateNativeRefresh(Device& device, const DisplaySpec& spec) {
+    const auto& prior = device.active.spec;
+    if (!device.owner || prior.role != spec.role || prior.width != spec.width ||
+        prior.height != spec.height || prior.hidpi != spec.hidpi) return false;
+    @try {
+        id<WDDisplay> display = device.owner;
+        if ([display displayID] != device.active.id) return false;
+        return [display applySettings:prepare(spec).settings];
+    } @catch (NSException*) {
+        return false;
     }
 }
 } // namespace wd

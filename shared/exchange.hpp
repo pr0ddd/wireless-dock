@@ -5,7 +5,7 @@
 #include <QQueue>
 #include <QTemporaryFile>
 #include <QTimer>
-#include <QWidget>
+#include "drop_shelf.hpp"
 #include <functional>
 #include <memory>
 
@@ -44,21 +44,5 @@ private:
     std::unique_ptr<QTemporaryFile> file;
     QByteArray buffer;
     qint64 offset=0,total=0,expected=0,written=0;
-};
-class DropShelf final : public QWidget {
-public:
-    DropShelf(Exchange& channel,QString destination);
-    void updateDrag(bool dragging,QRect screen);
-    void message(QString text,QRect screen);
-protected:
-    void dragEnterEvent(QDragEnterEvent*) override;
-    void dropEvent(QDropEvent*) override;
-    void paintEvent(QPaintEvent*) override;
-private:
-    Exchange& exchange;
-    QString label,status;
-    QPoint dragStart;
-    bool tracking=false;
-    QTimer fade;
 };
 }

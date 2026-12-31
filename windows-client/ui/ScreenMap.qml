@@ -71,6 +71,7 @@ Item {
             readonly property bool moving: map.moving === index && !!map.preview
             readonly property bool live: m.enabled && (laptop || m.present !== false)
             readonly property var stream: laptop ? null : map.controller.liveFormats[m.role]
+            readonly property string issue: laptop ? "" : (map.controller.issues[m.role] || stream?.issue || "")
             readonly property string format: stream?.["native"] ? "Windows" : stream ? (stream.yuv444 ? "4:4:4" : "4:2:0")
                                                     + (stream.hidpi ? " · 2×" : " · 1×") : ""
             readonly property color ink: live || map.dark ? "#eefaff" : "#203744"
@@ -86,7 +87,7 @@ Item {
             z: moving ? 4 : selected ? 2 : 1
             activeFocusOnTab: true
             Accessible.role: Accessible.Button
-            Accessible.name: map.labels[index] + " " + m.width + " × " + m.height + (stream ? " Live " + format : "")
+            Accessible.name: map.labels[index] + " " + m.width + " × " + m.height + (issue ? " " + issue : stream ? " Live " + format : "")
             Accessible.onPressAction: map.selected(index)
             Keys.onReturnPressed: map.selected(index)
             Keys.onSpacePressed: map.selected(index)
@@ -217,7 +218,7 @@ Item {
                     text: {
                         const name = map.labels[tile.index] || ""
                         if (tile.laptop) return tile.width > 71 ? "MacBook" : "Mac"
-                        if (tile.width < 72 || (tile.width < 102 && name.startsWith("Display ")))
+                        if (tile.width < 58 || (tile.width < 102 && name.startsWith("Display ")))
                             return name.startsWith("Display ") ? name.substring(8) : String(tile.index+1)
                         return name
                     }
@@ -227,7 +228,7 @@ Item {
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    visible: tile.width > 68 && tile.height > 57
+                    visible: tile.width > 80 && tile.height > 57
                     text: !tile.live ? (tile.m.enabled ? "Offline" : "Off") : tile.laptop ? "Primary" :
                           tile.m.source === "windows" ? "Windows" : tile.m.width + " × " + tile.m.height
                     font.pixelSize: tile.width < 110 ? 11 : 13
@@ -236,11 +237,11 @@ Item {
                 Text {
                     objectName: "liveFormat" + tile.index
                     anchors.horizontalCenter: parent.horizontalCenter
-                    visible: !!tile.stream && tile.width > 84 && tile.height > 82
-                    text: tile.stream?.["native"] && tile.m.source === "windows" ? (tile.stream.park ? "Suspended" : "Native") : tile.stream ? "Live  " + tile.format : ""
+                    visible: (!!tile.stream || !!tile.issue) && tile.width > 96 && tile.height > 82
+                    text: tile.issue ? "Unavailable" : tile.stream?.["native"] && tile.m.source === "windows" ? (tile.stream.park ? "Suspended" : "Native") : tile.stream ? "Live  " + tile.format : ""
                     font.pixelSize: tile.width < 114 ? 10 : 12
                     font.weight: Font.Medium
-                    color: tile.live ? "#94f3db" : tile.ink
+                    color: tile.issue ? "#ffac9f" : tile.live ? "#94f3db" : tile.ink
                 }
             }
             Rectangle {

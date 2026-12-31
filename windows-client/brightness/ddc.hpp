@@ -54,6 +54,7 @@ struct Result {
     Binding binding;
     Level level;
     QString error;
+    QString signalMode;
     bool restored = false;
     bool verified = false;
     quint32 original = 0, requested = 0;

@@ -9,119 +9,18 @@
 #include <QMenu>
 #include "dock_application.hpp"
 #include "workspace.hpp"
-#include <QScreen>
+#include "input/desk_controls.hpp"
 #include <QInputDialog>
 #include <QDesktopServices>
 #include <QMessageBox>
-#include <QPainter>
-#include <QSocketNotifier>
 #include <QActionGroup>
 #include <QStyle>
 #include <QFile>
 #include <QDir>
 #include <QStandardPaths>
 #include <QLockFile>
-#include <unistd.h>
-#include <cstdio>
 using namespace wd;
 
-class Card final: public QWidget {
-    int index;
-    int paints=0;
-    QTimer tick;
-    void paintEvent(QPaintEvent*) override {
-        ++paints;
-        QPainter p(this);
-        p.fillRect(rect(),QColor::fromHsv(196+index*52,140,80+index*60));
-        p.setPen(Qt::white);
-        p.setFont(QFont("Helvetica Neue",60,QFont::DemiBold));
-        p.drawText(rect(),Qt::AlignCenter,QStringList{"Left","Center","Right"}[index]);
-        int x=int((nowUs()/2000)%width());
-        p.fillRect(x,0,20,height(),Qt::white);
-    }
-public:
-    Card(int i,const QRect& r,uint32_t displayId=0):QWidget(nullptr,Qt::FramelessWindowHint|Qt::Tool|Qt::WindowStaysOnTopHint|Qt::WindowDoesNotAcceptFocus),index(i){
-        setAttribute(Qt::WA_ShowWithoutActivating);
-        setAttribute(Qt::WA_MacAlwaysShowToolWindow);
-        if(displayId){
-            auto poll=new QTimer(this);
-            connect(poll,&QTimer::timeout,this,[this,displayId]{
-                auto bounds=CGDisplayBounds(displayId);
-                if(bounds.size.width<=0 || bounds.size.height<=0) return;
-                QRect current(int(bounds.origin.x),int(bounds.origin.y),int(bounds.size.width),int(bounds.size.height));
-                if(geometry()!=current) { qInfo()<<"Reposition"<<index<<geometry()<<current;setGeometry(current); }
-                if(!isVisible()) show();
-                qInfo()<<"paint count"<<index<<paints<<geometry()<<isVisible();
-                paints=0;
-            });
-            poll->start(1000);
-        }
-        setGeometry(r);
-        connect(&tick,&QTimer::timeout,this,[this]{update();});
-        tick.setTimerType(Qt::PreciseTimer);
-        tick.start(8);
-        show();
-    }
-};
-static int trial(QApplication& app,QStringList args){
-    auto remote=QHostAddress(args.value(2));
-    if(remote.isNull() || remote.protocol()!=QAbstractSocket::IPv4Protocol || remote.isMulticast() || remote==QHostAddress::AnyIPv4) return 2;
-    Host host(true);
-    host.borrowedCenter=args.contains("--borrow-center");
-    host.useExisting=host.borrowedCenter || !args.contains("--native");
-    host.autoPlacement=!args.contains("--layout");
-    std::vector<std::unique_ptr<Card>> cards;
-    bool started=false;
-    int sessions=0;
-    QObject::connect(&host,&Host::status,[&](QString msg){
-        if(!msg.isEmpty()) qInfo().noquote()<<"Host"<<msg;
-        if(!host.active() && args.contains("--reconnect") && sessions==1) return;
-        if(!host.active()) QTimer::singleShot(0,&app,[&]{app.exit(started?0:3);});
-    });
-    QObject::connect(&host,&Host::displaysChanged,[&](QStringList screens){if(!screens.empty()){started=true;++sessions;qInfo()<<screens;}});
-    if(!host.listen(remote)) return 3;
-    QSocketNotifier pipe(STDIN_FILENO,QSocketNotifier::Read);
-    QString pin;
-    bool requested=false;
-    QObject::connect(&pipe,&QSocketNotifier::activated,[&]{
-        pipe.setEnabled(false);
-        char buf[12]={};
-        if(!fgets(buf,sizeof buf,stdin)) return app.exit(4);
-        pin=QString::fromLatin1(buf).trimmed();
-        if(requested) host.submitPin(pin);
-    });
-    QObject::connect(&host,&Host::pinRequested,[&](QString){requested=true;if(!pin.isEmpty())host.submitPin(pin);});
-    if(host.useExisting && !host.borrowedCenter && !args.contains("--desktop")){
-        int n=qBound(2,args.value(3).toInt(),3);
-        auto screens=existingDisplays();
-        for(int i=0;i<n;++i){
-            const auto& d=screens.at(i).spec;
-            cards.push_back(std::make_unique<Card>(i,QRect(d.x,d.y,d.width,d.height)));
-        }
-    }
-    if(!host.useExisting && !args.contains("--desktop")){
-        QObject::connect(&host,&Host::readyForTest,[&]{
-            QTimer::singleShot(240,&host,[&]{
-                int i=0;
-                for(auto& d:host.activeScreens()){
-                    auto bounds=CGDisplayBounds(d.id);
-                    QRect r(int(bounds.origin.x),int(bounds.origin.y),int(bounds.size.width),int(bounds.size.height));
-                    for(auto s:app.screens()) if(s->geometry()==r){
-                        qInfo()<<"Local source"<<i<<r<<s->refreshRate()<<"Hz DPR"<<s->devicePixelRatio();
-                        cards.push_back(std::make_unique<Card>(i,r,d.id));
-                    }
-                    ++i;
-                }
-            });
-        });
-    }
-    fprintf(stdout,"PORT %d\n",int(host.port()));fflush(stdout);
-    QTimer::singleShot(120000,&app,[&]{app.exit(6);});
-    int rc=app.exec();
-    cards.clear();
-    host.shutdown();
-    return rc;
-}
 static void launchAtLogin(bool enable){
     if(@available(macOS 13.0,*)){
         NSError* error=nil;
@@ -134,11 +33,16 @@ static void launchAtLogin(bool enable){
 int main(int argc,char** argv){
     DockApplication app(argc,argv);
     app.setQuitOnLastWindowClosed(false);
+    app.setApplicationVersion(WD_VERSION);
     app.setOrganizationName("WirelessDock");
     const bool release = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.wirelessdock.Host"];
     app.setApplicationName(release ? "WirelessDockHost" : "WirelessDockHostDev");
+    if (!release) {
+        const auto root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (root.isEmpty()) return 2;
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root + "/preferences");
+    }
     const QString identityAccount = release ? QStringLiteral("host") : QStringLiteral("host-development");
-    bool test=app.arguments().value(1)=="--trial";
     const bool checkPanel=app.arguments().contains("--check-panel");
     try{
         if(!QSslSocket::setActiveBackend("openssl")) throw std::runtime_error("Qt TLS OpenSSL plugin unavailable");
@@ -150,7 +54,6 @@ int main(int argc,char** argv){
             QTimer::singleShot(350,&app,&QCoreApplication::quit);
             return app.exec();
         }
-        if(test) return trial(app,app.arguments());
         // Check for a second launch before requesting the Keychain item.
         // Both variants use the same listening port and cannot run together.
         const auto lockDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/WirelessDock";
@@ -161,16 +64,6 @@ int main(int argc,char** argv){
             if (running.error() == QLockFile::LockFailedError) return 0;
             throw std::runtime_error("Cannot lock the host settings directory");
         }
-#ifdef WD_HANDOFF_CHECK
-        // Honor the same single-instance lock before touching the cursor.
-        if(app.arguments().value(1)=="--check-handoff"){
-            extern int checkHandoff(QGuiApplication&);
-            // Let AppKit finish launching before the test starts nested
-            // event loops. The live host enters through the workspace poll.
-            QTimer::singleShot(250,&app,[&app]{app.exit(checkHandoff(app));});
-            return app.exec();
-        }
-#endif
         Host host(false, identityAccount);
         QSettings prefs;
         if(app.arguments().contains("--setup-brightness")){
@@ -181,7 +74,7 @@ int main(int argc,char** argv){
             prefs.sync();
         }
         QMenu menu;
-        auto heading=menu.addAction("Wireless Dock  ·  Mac");
+        auto heading=menu.addAction(QStringLiteral("Wireless Dock  ·  Mac  ·  ") + app.applicationVersion());
         heading->setEnabled(false);
         auto label=menu.addAction(QStringLiteral("Listening"));
         label->setEnabled(false);
@@ -208,8 +101,12 @@ int main(int argc,char** argv){
         if(app.arguments().contains("--workspace-sharing")){
             editor.setControl("clipboard",1);editor.setControl("files",1);editor.setControl("switchKey",1);
         }
-        Workspace workspace(host,editor,menu);
+        Workspace workspace(host,editor,menu,trace);
         MacPanel dashboard(editor,[&](const QJsonObject& m){return host.sendPanel(m);});
+        auto refreshPeers=[&]{dashboard.setTrustedPeers(host.trusted());};
+        refreshPeers();
+        QObject::connect(&host,&Host::pairingDone,&dashboard,refreshPeers);
+        QObject::connect(&host,&Host::panelAvailable,&dashboard,refreshPeers);
         QObject::connect(&host,&Host::panelAvailable,&dashboard,&MacPanel::available);
         QObject::connect(&host,&Host::panelMessage,&dashboard,&MacPanel::receive);
         QObject::connect(&host,&Host::panelAvailable,&menu,[&](bool on){
@@ -224,15 +121,21 @@ int main(int argc,char** argv){
         auto settingsAction=menu.addAction(QStringLiteral("Display Settings…"),openEditor);
         auto sessionAction=menu.addAction("");
         auto updateAction=[&]{
-            const bool connected=editor.connected() || editor.busy() || host.active();
-            sessionAction->setText(connected?QStringLiteral("Disconnect displays"):
-                                             QStringLiteral("Connect displays"));
-            sessionAction->setEnabled((editor.remoteAvailable() && editor.remoteLoaded()) || host.active());
+            return updateConnectionAction(*sessionAction,editor,host.active(),dashboard.requestPending());
         };
         QObject::connect(&editor,&ui::Panel::stateChanged,&menu,updateAction);
+        QObject::connect(&editor,&ui::Panel::draftChanged,&menu,updateAction);
+        QObject::connect(&host,&Host::displaysChanged,&menu,updateAction);
         QObject::connect(sessionAction,&QAction::triggered,&menu,[&]{
-            if(!editor.remoteAvailable() && host.active()) host.undock();
-            else dashboard.requestSession(!editor.connected() && !editor.busy());
+            switch(updateAction()){
+            case TrayCommand::Review: openEditor(); break;
+            case TrayCommand::Connect: dashboard.requestSession(true); break;
+            case TrayCommand::Cancel:
+            case TrayCommand::Disconnect: dashboard.requestSession(false); break;
+            case TrayCommand::Undock: host.undock(); break;
+            case TrayCommand::Offline:
+            case TrayCommand::Pending: break;
+            }
         });
         if(app.arguments().contains("--show-settings")) prefs.setValue("showPanelOnce",true);
         auto showOnce=[&]{
@@ -246,10 +149,10 @@ int main(int argc,char** argv){
             showOnce();
         });
         QObject::connect(&dashboard,&MacPanel::accepted,&menu,[&]{trace("PC confirmed settings command");});
-        QObject::connect(&host,&Host::deskMessage,&menu,[trace,&workspace](const QJsonObject& m){
+        QObject::connect(&host,&Host::deskMessage,&menu,[trace](const QJsonObject& m){
             if(m["op"]=="available")
-                trace(QString("Workspace input=%1 sharing=%2").arg(m["input"].toBool()).arg(m["sharing"].toBool()));
-            else if(m["op"]=="entered") trace(workspace.focusStatus());
+                trace(QString("Workspace input=%1 sharing=%2 pan=%3 placement=%4").arg(m["input"].toBool())
+                      .arg(m["sharing"].toBool()).arg(m["panVersion"].toInt()).arg(m["windowMoveVersion"].toInt()));
         });
         // Optional initial layout provisioning uses the normal validated panel
         // path, so reconnects and app restarts never replay an edit.
@@ -289,10 +192,8 @@ int main(int argc,char** argv){
                         return;
                     }
                     if(start) QObject::connect(&dashboard,&MacPanel::accepted,&menu,[&]{
-                        QTimer::singleShot(300,&menu,[&]{
-                            if(!editor.connected() && !editor.dirty() && !editor.busy()) dashboard.requestSession(true);
-                        });
-                    },Qt::SingleShotConnection);
+                        if(!editor.connected() && !editor.dirty() && !editor.busy()) dashboard.requestSession(true);
+                    },Qt::ConnectionType(Qt::SingleShotConnection | Qt::QueuedConnection));
                     editor.apply();
                 });
             },Qt::SingleShotConnection);
@@ -376,7 +277,7 @@ int main(int argc,char** argv){
         QTimer accessChanges;
         bool axGranted=AXIsProcessTrusted();
         trace(QString("Brightness keys enabled=%1 accessibility=%2 viewOnly=%3")
-              .arg(keys->isChecked()).arg(axGranted).arg(prefs.value("viewOnly",false).toBool()));
+              .arg(keys->isChecked()).arg(axGranted).arg(prefs.value("viewOnly",true).toBool()));
         QObject::connect(&accessChanges,&QTimer::timeout,&menu,[&]{
             showOnce();
             const bool trusted=AXIsProcessTrusted();
@@ -388,11 +289,18 @@ int main(int argc,char** argv){
         accessChanges.start(1500);
         auto edges=menu.addAction(QStringLiteral("Move Pointer Across MacBook Edges"));
         edges->setCheckable(true);
-        edges->setChecked(prefs.value("sideEdges",true).toBool());
-        host.setEdgeTransitions(edges->isChecked());
-        QObject::connect(edges,&QAction::triggered,[&](bool on){
-            prefs.setValue("sideEdges",on);
-            host.setEdgeTransitions(on);
+        bool sideEdges=desk::sideEdges(editor.controls());
+        edges->setChecked(sideEdges);
+        host.setEdgeTransitions(sideEdges);
+        QObject::connect(edges,&QAction::triggered,&editor,[&editor](bool on){
+            editor.setControl(desk::sideEdges.name,int(on));
+        });
+        QObject::connect(&editor,&ui::Panel::controlsChanged,edges,[&]{
+            const bool enabled=desk::sideEdges(editor.controls());
+            if(enabled==sideEdges) return;
+            sideEdges=enabled;
+            edges->setChecked(enabled);
+            host.setEdgeTransitions(enabled);
         });
         auto modes=menu.addMenu(QStringLiteral("Display Source"));
         QActionGroup source(modes);
@@ -418,7 +326,7 @@ int main(int argc,char** argv){
         }
         menu.addSeparator();
         auto view=menu.addAction(QStringLiteral("View only"));
-        view->setCheckable(true);view->setChecked(host.viewOnly=prefs.value("viewOnly",false).toBool());
+        view->setCheckable(true);view->setChecked(host.viewOnly=prefs.value("viewOnly",true).toBool());
         QObject::connect(view,&QAction::triggered,[&](bool on){host.viewOnly=on;prefs.setValue("viewOnly",on);host.undock();});
         menu.addAction(QStringLiteral("Screen Recording…"),requestScreen);
         menu.addAction(QStringLiteral("Accessibility…"),requestInput);
@@ -453,15 +361,11 @@ int main(int argc,char** argv){
                 }else if(app.arguments().contains("--setup-brightness")) requestInput();
             });
         }
-        if(app.arguments().contains("--check-host")){
-            qInfo()<<"Host listening, screen capture permission"<<capture::screen_access()<<"input permission"<<input::Host::permitted();
-            QTimer::singleShot(1250,&app,&QCoreApplication::quit);
-        }
         int rc=app.exec();
         host.shutdown();
         return rc;
     } catch(const std::exception& e){
-        if(test || checkPanel) qCritical()<<e.what(); else QMessageBox::critical(nullptr,"Wireless Dock",e.what());
+        if(checkPanel) qCritical()<<e.what(); else QMessageBox::critical(nullptr,"Wireless Dock",e.what());
         return 2;
     }
 }

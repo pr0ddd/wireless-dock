@@ -8,9 +8,55 @@ stream. A separate settings connection lets the Mac control the PC while
 streaming is stopped.
 
 The build targets are `WirelessDockHost` and `WirelessDockClient`. They use
-code from the local forks and keep their settings separate from installed
+[source subsets of the forks](third_party/README.md) and keep their settings separate from installed
 Sunshine and Moonlight applications. See the [build instructions](README.md#building-from-source)
 and the [upstream Sunshine build check](docs/upstream-sunshine.md).
+
+## Session ownership
+
+The Windows entry point constructs the native adapters and the
+[session controller](windows-client/session_controller.cpp). The controller
+owns connection intent, retry deadlines and the current and pending
+profiles. [Mac discovery](windows-client/mac_discovery.cpp) maintains the
+settings link independently of display presentation. A pending manual start
+is cancellable and survives a locked desktop, but not a process restart.
+[DesktopSession](windows-client/desktop_session.hpp) combines presentation
+and desktop availability to acquire and release the Windows power request.
+See [lock and resume checks](docs/windows-desktop.md).
+
+[DisplayOutputs](windows-client/display_outputs.cpp) resolves brightness
+commands against the current role, physical device and screen instance.
+Audio inventory events and unchanged video bindings do not restart DDC.
+The DDC worker reports the active resolution and vertical signal frequency
+from QueryDisplayConfig when available, even if a brightness read fails.
+A physical mode warning and a stream decoder failure are different events.
+No part of this module sets the Windows display mode.
+
+The [Windows display resolver](shared/windows_display.hpp) checks the selected
+screen's desktop origin and physical dimensions against a fresh native handle.
+The renderer retains the requested screen even if Windows moves a fullscreen
+window elsewhere on wake. Window placement, pointer mapping and brightness
+use the same resolver. A missing display retains its logical slot until it
+returns or the user disconnects. The [recovery state](windows-client/output_recovery.hpp)
+rebinds a returning screen even when its dimensions stayed the same.
+
+On the Mac, [WindowsInput](mac-host/windows_input.mm) handles modifier
+lifetimes, language switching, fractional scroll accumulation and optional
+acceleration. [Control defaults](shared/input/desk_controls.hpp) apply to
+both the settings model and the translator. In an active handoff only
+changes to sharing permissions renegotiate the exchange. Mac clipboard
+shortcuts operate independently of clipboard synchronization.
+
+The PC advertises `panVersion` and `windowMoveVersion` after checking
+the desktop and the paired input grant. Both use the current input turn.
+Old receivers continue to get conventional wheel and keyboard messages.
+See [trackpad measurements and window routing](docs/windows-input.md).
+
+The display inspector binds to a stable role. [All streams](windows-client/ui/StreamSheet.qml)
+is the explicit bulk editor. The panel bridge acknowledges a saved profile
+after the queued reconciliation has a chance to start. While an update is
+running, the editor stays busy. The controller promotes the staged profile
+on success and reports a session issue on failure.
 
 ## Why each display has its own pipeline
 
@@ -84,7 +130,8 @@ The wire header and record checks are in the common-c fork under
    its track index and the session token. The host checks that the peer
    certificate matches the control connection and that the track is still
    free. Once every video track has bound, the host clears the token and starts
-   capture. `WD_PLAY` signals successful startup.
+   capture. `WD_PLAY` marks the end of startup. A live-capable host reports
+   unavailable tracks separately in the negotiated rows and statistics.
 5. **Stream and stop.** Each video track has its own TCP/TLS connection
    with `TCP_NODELAY`. Input, statistics and stereo 48 kHz, 16-bit PCM share
    the session control connection. The center capture requests audio when
@@ -111,9 +158,9 @@ keyframe sent from below the soft limit can leave a larger residual.
 While that residual is shrinking, the same time and frame limits apply
 to deltas no larger than the soft budget. The exception requires the
 pending bytes plus the delta payload to fit within 2 MiB.
-Persistent pressure drops
-frames and triggers one pending request for a new keyframe after the queue
-drains. Each track can request a refresh at most once per 120 ms.
+Persistent pressure drops frames and triggers one pending request for a
+new keyframe. TLS write notifications signal when the queue drains below
+budget. Each track can request a refresh at most once per 120 ms.
 See the [send queue experiment](benchmarks/drop-analysis.md).
 
 ## Mixed workspaces
@@ -130,26 +177,25 @@ fields before enabling interaction. Use matching host and client builds.
 
 ### Pointer handoff
 
-The [host](mac-host/workspace.mm) tracks one logical position and the entry
-display. The laptop shortcut maps relative height between side edges. It
-preserves the way back to the laptop even if a streamed desktop normally
-shares that edge. Adjacent displays retain the distance travelled past
-their shared edge.
+The [handoff module](shared/pointer_handoff.hpp) tracks one logical
+position, the source display, the target and the active turn. Laptop
+shortcuts choose the closest edge to the exit point and map relative
+height. On return a shared edge takes precedence. The reverse shortcut
+only covers the unshared part of that same display edge.
+Other Windows displays keep their own adjacent routes.
 
 Each handoff has a turn number. Before sending the entry request, the
-host waits for key focus on an [invisible panel](mac-host/focus_panel.mm)
-on the source display. The panel can accept input without activating the
-settings window. For a streamed origin the host also waits for
-ScreenCaptureKit to exclude the cursor. Motion accumulates during setup.
-The PC must acknowledge this turn before it receives clicks or keystrokes.
+host waits for the [control panel](mac-host/focus_panel.mm) to become key
+and checks that macOS has placed the host in the foreground. For a streamed
+origin the host concurrently waits for ScreenCaptureKit to exclude the cursor. The [host](mac-host/workspace.mm)
+queues the first clicks, wheel events and keystrokes at their original
+positions. Consecutive movements coalesce while the PC acknowledges
+the turn. Cancelling the turn discards the queue.
 
-The Mac detaches the pointer from the trackpad and hides it. On the
-built-in display the host places the hidden pointer under a transparent
-guard near an edge of that same panel. A tagged local event releases the
-previous hover. WindowServer may include the relocation in one of the
-next deltas. The host subtracts it once when the measured displacement
-closely matches the known offset. The guard position never sets the logical
-return position. See the [design notes and tests](docs/cursor-handoff.md).
+The [relative pointer](mac-host/relative_pointer.hpp) hides and detaches
+the Mac pointer once. No repositioning or synthetic motion is needed on
+entry. Its only warp is a deliberate return to the requested Mac location.
+See the [design notes and tests](docs/cursor-handoff.md).
 
 The [motion filter](mac-host/pointer_capture.hpp) consumes motion and
 drag events during Windows control. Entry from the built-in display
@@ -160,17 +206,20 @@ during a turn. On return the hidden cursor lands before the panel yields
 focus to the previous app.
 
 The Windows [receiver](windows-client/workspace_receiver.hpp) checks the
-paired grant, live session, target and active console. Absolute SendInput
-motion addresses the center of the intended pixel on the Windows desktop.
-Windows draws its native cursor. Ordinary typing requires the foreground
+paired grant, live session, target and active console. The [native
+pointer](windows-client/native_pointer.hpp) uses absolute SendInput
+motion to address the center of the intended pixel on the Windows desktop.
+The receiver waits for a visible cursor at that pixel before confirming
+entry. Ordinary typing requires the foreground
 window to intersect the controlled display. Alt + Tab and Win + Shift +
 Left or Right can reach a covered application. The agent protects its
 own stream windows from that shortcut.
 
 On return the receiver releases pressed keys and buttons. If the Windows
 pointer still matches the last target, the agent hides it and moves it to
-the nearest exposed stream edge. Without a stream window it leaves
-the native pointer alone. The host restores the local pointer on the
+the nearest exposed stream edge. The receiver reports whether parking
+succeeded. Without a stream window it leaves the native pointer alone.
+The host restores the local pointer on the
 matching acknowledgment or after 60 ms. Emergency return, loss of focus
 and disconnect release local control immediately. The focus heartbeat
 is independent of the session ping.
@@ -183,7 +232,11 @@ release. Neither log includes pointer coordinates or typed keys.
 Input and transfers use bounded WD_DESK records on the authenticated
 session connection. The settings connection cannot send desktop input.
 The [exchange](shared/exchange.cpp) sends changed clipboard data on a
-focus transition. Files are pushed from explicit local drops. Receivers
+focus transition. The [file target](shared/drop_shelf.cpp) waits for a copyable local
+file drag in the top center of the active display. A 270 ms dwell reveals
+the target. A release before that point sends nothing. The
+[renderer](shared/drop_visual.cpp) can draw the state without animations.
+Only an accepted drop enqueues a file. The label resizes around its center over 250 ms. A fast acknowledgment skips the interim sending state, and idle labels have no redraw timer. Receivers
 accept a base name and bytes, never a remote path to read. A per-transfer
 ID and byte offset acknowledge each chunk before the next one is sent.
 Temporary files are discarded on interruption. No transfer executes or
@@ -207,6 +260,15 @@ The [display manager](mac-host/displays/README.md) probes the private
 optional, separately installed backend. Dock does not import these apps'
 settings.
 
+On a cold start, an owned virtual display at 4K or larger with a
+requested refresh rate above 60 Hz registers at 60 Hz. The host checks
+that WindowServer lists the device, applies the requested refresh rate
+in place, then verifies the timing and identity. An unavailable mode
+is reported for that role. This procedure leaves physical display modes
+and saved preferences unchanged.
+
+The host listens for screen additions, removals, primary display, geometry
+and mode changes. It coalesces notifications on the main event loop.
 When the MacBook display is active, it stays primary. The host translates
 the group coordinates into Quartz coordinates. With `liveLayout` enabled,
 the native backend can handle the built-in panel appearing or disappearing
@@ -247,7 +309,12 @@ It leaves Explorer settings unchanged.
 ## Mac editor and Windows tray agent
 
 After pairing, `--tray` starts the Windows client without an editor window.
-It opens a separate TLS connection to the same Mac listener. Both endpoints
+The fullscreen Windows presenters use a frameless Qt tool window so the
+shell does not list a separate task for every output. The setup window
+and the optional renderer preview retain regular window behavior.
+The tray shows the authenticated address separately from presentation state.
+Restart ends the session and releases the process lock before relaunching.
+The agent opens a separate TLS connection to the same Mac listener. Both endpoints
 check the paired certificate. After the `panel-v1` handshake, this connection
 carries only heartbeats and `WD_PANEL` messages. It can stay open with video
 disconnected. **Connect** starts a separate streaming session and verifies
@@ -259,8 +326,57 @@ physical outputs and brightness readings. Host addresses, local shortcuts
 and input permissions stay on the PC. Before saving, the PC checks the
 revision, allowed fields, device bindings and layout. Brightness changes
 leave the revision unchanged. The Mac keeps its draft until the PC confirms
-the save. Bitrate-only edits use `WD_RATE` on the active session. Changes to
-the display configuration can restart streaming.
+the save. Bitrate edits use `WD_RATE` on the active session. Changing
+the output device replaces only the local audio sink. The Windows agent
+does not change the default playback device for other applications.
+
+On a secondary-button release, the Windows receiver acknowledges successful
+input submission. An optional sequence number ties the reply to its handoff.
+The Mac measures local waiting and the network round trip on one monotonic
+clock. The host log records totals of at least 50 ms without coordinates or
+key contents. This does not measure recognition of a gesture by macOS or
+rendering of a context menu by the Windows application.
+
+### Live updates
+
+The client requests `updatesRequest=1`. Only a host that returns
+`updatesVersion=1` enables live negotiation. The request and response
+have different names because older hosts echoed unknown request fields.
+The host strips server-owned fields before negotiating. A new peer or
+an older host still requires a new session for a layout change.
+
+The agent coalesces inventory and profile notifications and reads the
+latest applied settings when the previous change completes. The host
+skips display configuration for an unchanged healthy layout.
+On the existing control socket the agent sends a new `WD_START` and waits
+for one `WD_READY` and one `WD_PLAY`. Roles identify streams even when
+their position in the array changes. Only the host can mark a row for
+reuse. An unchanged encoder keeps its queue and media socket. Its video
+records retain the original socket's track number, while control messages
+use the new layout index after `WD_PLAY`. A changed output gets a fresh
+binding with the new token and certificate checks. Retired callbacks
+cannot publish to a replacement stream.
+
+Both peers negotiate input preservation separately with
+`inputUpdateRequest` and `inputUpdateVersion`. The client requests
+`keepInput` only for compatible input maps. The host checks real display
+placement and cursor ownership before returning `inputRetained`. A changed
+layout, lost output or older peer takes the normal release and rebind path.
+The host waits asynchronously for retired capture work and checks the session
+generation before touching displays. Healthy channels can keep processing
+packets. Auto keeps the negotiated codec when possible. A replacement decoder
+can reuse the presentation window for a compatible change.
+
+Unhealthy video outputs report an issue by role. A failed Mac capture
+never grants Windows control. `Retry` submits the current configuration
+again. The app does not rewrite user settings to work around a failed mode.
+During layout negotiation both endpoints use the setup deadline. Once a
+hybrid presentation starts, missing heartbeats time out after 7.5 seconds
+on the Mac and 7.8 seconds on the PC. This tolerates a short renegotiation
+of the physical network link. The separate pointer deadlines remain 1.8
+seconds on Windows and about two seconds on the Mac. A socket close,
+explicit disconnect or lock still releases input immediately. Ordinary
+sessions retain the 3.5 and 3.8 second heartbeat deadlines.
 
 ### Brightness
 
@@ -268,10 +384,15 @@ Windows queries DDC/CI on a worker thread. The editor slider sends a brightness
 percentage for the selected, supported output. This takes effect independently
 of profile edits.
 
-The Mac menu bar uses an AppKit popover. It builds rows from the applied
+The Mac menu bar connects on click when the workstation is idle. During a
+session the same click opens an AppKit popover. Disconnecting requires an
+explicit action inside the panel or menu. The popover builds rows from the applied
 inventory and confirms levels through the same paired settings connection.
-It checks the role and bound Windows output again when the user releases the
-slider. While a write is pending, updates on other screens leave that row
+A [per-output editor](windows-client/ui/brightness_edit.hpp) tracks the
+requested percentage independently of the DDC/CI readback. The popover and
+settings editor preview the same value. The first update is immediate, the
+intermediate writes are grouped at 150 ms, and release flushes the last
+target. Each write rechecks the role and hardware binding. While a write is pending, updates on other screens leave that row
 alone. A timeout restores the last confirmed reading.
 
 The sandboxed WidgetKit extension offers a **Monitor Brightness** button in

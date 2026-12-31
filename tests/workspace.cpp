@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "exchange.hpp"
 #include "workspace.hpp"
+#include "input/click_latency.hpp"
 #include "transport.hpp"
 #include <QApplication>
 #include <QClipboard>
@@ -19,6 +20,21 @@ static QJsonObject row(QString role,int x,int y,int w,int h){
     return {{"role",role},{"x",x},{"y",y},{"width",w},{"height",h},{"fps",120},{"bitrate",60000000}};
 }
 int main(int argc,char** argv){
+    {
+        wd::desk::ClickLatency clicks;
+        const auto id = clicks.begin(1, 200);
+        CHECK(!clicks.confirm(id, 1, 201));
+        clicks.dispatched(id, 250);
+        CHECK(!clicks.confirm(id, 2, 400));
+        const auto sample = clicks.confirm(id, 1, 500);
+        CHECK(sample && sample->queuedUs == 50 && sample->roundTripUs == 250);
+        CHECK(!clicks.confirm(id, 1, 501));
+        const auto stale = clicks.begin(2, 800);
+        clicks.dispatched(stale, 820);
+        for (int i = 0; i < 10; ++i) clicks.begin(2, 830 + i);
+        CHECK(!clicks.confirm(stale, 2, 900));
+    }
+
     qputenv("QT_QPA_PLATFORM","offscreen");
     QApplication app(argc,argv);
     CHECK(app.platformName()=="offscreen");
@@ -72,6 +88,49 @@ int main(int argc,char** argv){
     CHECK(cross(tiles,3,{1715,1790},{1,0},true).index==2);
     CHECK(cross(tiles,3,{1715,1790},{1,0},false).index<0);
     CHECK(cross(tiles,3,{500,1080},{0,-1},true).index==1);
+    const QVector<Tile> stacked={
+        {"left",{-1920,-1080,1920,1080},{},true,true},
+        {"display4",{-1920,0,1920,1080},{},true,true},
+        {"macbook",{20,-491,1512,982},{0,0,1512,982}}};
+    CHECK(cross(stacked,2,{20,-200},{-1,0},true).index==0);
+    CHECK(cross(stacked,2,{20,200},{-1,0},true).index==1);
+    CHECK(cross(stacked,2,{20,0},{-1,0},true).index==1);
+    // The last measured point on the right LG was 3635.984375, not 3636.
+    const QVector<Tile> tvDesk={
+        {"right",{1920,0,1920,1080},{1716,-1080,1920,1080}},
+        {"display4",{3840,-540,3840,2160},{},true,true}};
+    const auto r=tvDesk.first().actual;
+    for (int y=0;y<1080;++y) {
+        const QPointF sample(3635.984375,-1080+y+0.875);
+        CHECK(r.contains(containingPoint(sample)));
+        const auto logical=containingPoint(sample)-r.topLeft()+tvDesk.first().logical.topLeft();
+        for(double speed:{0.125,1.,230.}) {
+            const auto step=edgeStep(r,sample,sample-QPointF(speed,0));
+            auto hit=cross(tvDesk,0,logical,step,true);
+            CHECK(hit.index==1 && hit.point==QPoint(3843,y));
+            const auto back=cross(tvDesk,1,hit.point,{-4,0},true);
+            CHECK(back.index==0 && back.point==QPoint(3836,y));
+        }
+        CHECK(edgeStep(r,sample,sample+QPointF(0,1)).x()==0);
+    }
+    CHECK(containingPoint({-0.01,-0.01})==QPoint(-1,-1));
+    CHECK(edgeStep(r,{1800,-0.01},{1800,-0.2})==QPoint(0,1));
+    CHECK(edgeStep(r,{1800,-1080},{1800,-1079.5})==QPoint(0,-1));
+    CHECK(edgeStep(r,{1716,-850},{1716.1,-850})==QPoint(-1,0));
+    // A disconnected LG leaves the TV immediately next to the center.
+    const QVector<Tile> compactDesk={
+        {"left",{-1920,0,1920,1080},{-2124,-1080,1920,1080}},
+        {"center",{0,0,1920,1080},{-204,-1080,1920,1080}},
+        {"right",{1920,-540,3840,2160},{},true,true}};
+    const auto src=compactDesk[1].actual;
+    for(int y=0;y<1080;++y){
+        const QPointF atEdge(src.right()+0.984375,src.top()+y+0.875);
+        const auto delta=edgeStep(src,atEdge,atEdge-QPointF(.125,0));
+        const auto toTV=cross(compactDesk,1,containingPoint(atEdge)-src.topLeft(),delta,true);
+        CHECK(toTV.index==2 && toTV.point==QPoint(1923,y));
+        const auto toLG=cross(compactDesk,2,toTV.point,{-4,0},true);
+        CHECK(toLG.index==1 && localPoint(compactDesk[1],toLG.point)==QPoint(src.right()-3,src.top()+y));
+    }
     CHECK(originStream(tiles,3)==-1);
     CHECK(originStream(tiles,1)==1);
     CHECK(originStream({tiles[0],tiles[3]},1)==-1);
@@ -84,31 +143,13 @@ int main(int argc,char** argv){
     CHECK(originStream(mixed,3)==-1);
     CHECK(cross(tiles,0,{-4,520},{77,0},true).point==QPoint(73,520));
     const auto laptop=tiles[3].actual;
-    // Regression from the built-in panel. The hidden motion must not
-    // cross the seam back to macOS, even if an old delta arrives first.
-    WarpDelta warp;
-    for(auto offset:{QPoint(1511,0),QPoint(751,480),QPoint(-1511,-120)}){
-        for(int queued=0;queued<4;++queued){
-            warp.reset(offset);
-            QPoint pos(-5,400);
-            for(int j=0;j<queued;++j) pos+=warp.physical({-3,0}).toPoint();
-            pos+=warp.physical(offset+QPoint(-6,0)).toPoint();
-            CHECK(pos==QPoint(-11-3*queued,400));
-            CHECK(warp.physical(offset)==offset);
+    for(int y=0;y<laptop.height();++y){
+        for(int x : {laptop.left(), laptop.right()}){
+            const auto exit = QPoint(x,y);
+            const auto inside = entryPoint(laptop,exit);
+            CHECK(laptop.adjusted(12,12,-12,-12).contains(inside));
         }
     }
-    warp.reset({1511,0});
-    CHECK(warp.physical({-550,2})==QPointF(-550,2));
-    warp.reset({755,0});
-    CHECK(warp.physical({380,0})==QPointF(380,0));
-    CHECK(warp.physical({752,0})==QPointF(-3,0));
-    warp.reset({7,0});
-    CHECK(warp.physical({4,0})==QPointF(4,0));
-    warp.reset({755,0});
-    for(int j=0;j<4;++j) CHECK(warp.physical({-8,0})==QPointF(-8,0));
-    CHECK(warp.physical({755,0})==QPointF(755,0));
-    warp.reset();
-    CHECK(warp.physical({1511,0})==QPointF(1511,0));
     const auto win=tiles[0].logical;
     for(int y=0;y<laptop.height();++y){
         const auto there=sideLanding(laptop,win,{-1,y},-1);
@@ -117,51 +158,24 @@ int main(int argc,char** argv){
     }
     CHECK(sideLanding(win,laptop,{58,1079},1)==QPoint(58,981));
     CHECK(sideLanding(rect(right),laptop,{1919,-416},-1)==QPoint(1507,0));
-    Pointer pointer;
-    CHECK(pointer.local());
-    pointer.enter(3,0,{-4,440});
-    CHECK(!pointer.local() && !pointer.ready() && pointer.origin==3);
-    const auto turn=pointer.turn;
-    CHECK(!pointer.confirm(turn-1) && pointer.confirm(turn));
-    CHECK(pointer.ready());
-    QPoint travelled;
-    for(int i=0;i<1000;++i) travelled+=pointer.delta({0.25,-0.5});
-    CHECK(travelled==QPoint(250,-500));
-    pointer.requestReturn({1,456});
-    CHECK(!pointer.confirm(turn) && pointer.returning());
-    CHECK(!pointer.finish(turn-1) && pointer.finish(turn));
-    CHECK(pointer.local() && pointer.position==QPoint(1,456));
-    pointer.enter(1,0,{-4,720});
-    CHECK(!pointer.confirm(turn) && !pointer.finish(turn));
-    CHECK(pointer.origin==1 && pointer.confirm(pointer.turn));
-    // Alternate slow edge crossings and large trackpad deltas. A duplicate
-    // return or a delayed entry acknowledgment must never reclaim focus.
-    for(int pass=0;pass<1000;++pass){
-        const auto token=pointer.turn;
-        const auto y=pass%laptop.height();
-        const auto height=sideLanding(laptop,win,{-1,y},-1).y();
-        pointer.position={win.right()-4,height};
-        const int distance=pass%2 ? 1 : 121;
-        while(pointer.position.x()<=win.right())
-            pointer.position+=pointer.delta({double(distance),0});
-        const auto back=sideLanding(win,laptop,pointer.position,1);
-        CHECK(back.y()==y && back.x()==(distance==1 ? 4 : 116));
-        pointer.requestReturn(back);
-        CHECK(!pointer.confirm(token) && pointer.finish(token));
-        pointer.enter(3,0,{-5,height});
-        CHECK(!pointer.finish(token) && !pointer.confirm(token));
-        CHECK(pointer.confirm(pointer.turn) && pointer.ready());
-    }
+    CHECK(nearestLocal(tvDesk,{3740,-200})==0);
+    CHECK(nearestLocal(compactDesk,{1800,-300})==1);
+    CHECK(nearestLocal({tiles[0],tiles[2]},{20,20})==-1);
     CHECK(canPark(win,{-31,65},{-31,65}));
     CHECK(!canPark(win,{-31,65},{-30,65}));
     CHECK(!canPark(win,{30,65},{30,65}));
-    CHECK(streamBoundary(rect(center),{-1,633})==QPoint(1,633));
-    CHECK(streamBoundary(rect(center),{1920,-10})==QPoint(1918,8));
-    CHECK(streamBoundary(win,{20,540})==QPoint(-2,540));
-    CHECK(streamBoundary(rect(center),{650,1100})==QPoint(650,1078));
+    CHECK(streamBoundary(rect(center),{-1,633})==QPoint(16,633));
+    CHECK(streamBoundary(rect(center),{1920,-10})==QPoint(1903,16));
+    CHECK(streamBoundary(win,{20,540})==QPoint(-17,540));
+    CHECK(streamBoundary(rect(center),{650,1100})==QPoint(650,1063));
     CHECK(windowShortcut(0x25,false,true,true,false));
     CHECK(windowShortcut(0x27,false,true,true,false));
     CHECK(windowShortcut(9,true,false,false,false));
+    CHECK(windowShortcut(0x20,false,true,false,false));
+    CHECK(!windowShortcut(0x20,false,false,false,false));
+    CHECK(!windowShortcut(0x20,false,true,true,false));
+    CHECK(!windowShortcut(0x20,false,true,false,true));
+    CHECK(!windowShortcut(0x20,true,true,false,false));
     CHECK(!windowShortcut(0x25,false,true,false,false));
     CHECK(!windowShortcut('C',false,false,false,true));
     CHECK(!windowShortcut('A',false,true,true,false));

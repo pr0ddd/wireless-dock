@@ -47,7 +47,7 @@ CGImageRef page(int width,int height,int index,bool art){
         for(int y=8,line=0;y<height-20;y+=24,++line){
             label([NSString stringWithFormat:@"%03d",line+1],18,y,13,0x8094af);
             label(@[@"const  window = dock.activeDisplay()",@"    let size = stream.frameSize",
-                    @"    // Проверка движения и цвета", @"    if (render.ready) {",
+                    @"    // Motion and color check", @"    if (render.ready) {",
                     @"        output.present(frame)",@"    }"][(line+index)%6],
                   62,y,15,line%3==0 ? 0x7fdbd8 : line%3==1 ? 0xe7eeff : 0xe6a8bb);
         }

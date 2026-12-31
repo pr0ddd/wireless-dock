@@ -5,6 +5,8 @@
 #include <QVariantMap>
 #include <memory>
 
+class QWindow;
+
 namespace wd::ui {
 
 // Local setup and remote editing each get a window. A background PC has only a tray icon.
@@ -17,8 +19,10 @@ class Panel final : public QObject {
     Q_PROPERTY(bool remote READ remote CONSTANT)
     Q_PROPERTY(bool remoteAvailable READ remoteAvailable NOTIFY stateChanged)
     Q_PROPERTY(bool remoteLoaded READ remoteLoaded NOTIFY stateChanged)
+    Q_PROPERTY(bool canQueueConnection READ canQueueConnection NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap config READ draft NOTIFY draftChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY draftChanged)
+    Q_PROPERTY(QStringList editedRoles READ editedRoles NOTIFY draftChanged)
     Q_PROPERTY(int centerIndex READ centerIndex NOTIFY draftChanged)
     Q_PROPERTY(int macIndex READ macIndex NOTIFY draftChanged)
     Q_PROPERTY(QString draftValidation READ draftValidation NOTIFY draftChanged)
@@ -34,7 +38,10 @@ class Panel final : public QObject {
     Q_PROPERTY(QString stats READ stats NOTIFY statsChanged)
     Q_PROPERTY(QString validation READ validation NOTIFY validationChanged)
     Q_PROPERTY(QVariantMap brightness READ brightness NOTIFY brightnessChanged)
+    Q_PROPERTY(QVariantMap brightnessPreview READ brightnessPreview NOTIFY brightnessPreviewChanged)
     Q_PROPERTY(QVariantMap liveFormats READ liveFormats NOTIFY liveFormatsChanged)
+    Q_PROPERTY(QVariantMap issues READ issues NOTIFY stateChanged)
+    Q_PROPERTY(bool desktopLocked READ desktopLocked NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY stateChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(bool hasTray READ hasTray CONSTANT)
@@ -56,29 +63,42 @@ public:
     bool remote() const;
     bool remoteAvailable() const;
     bool remoteLoaded() const;
+    bool canQueueConnection() const;
+    void setCanQueueConnection(bool enabled);
     void setRemoteAvailable(bool available);
     QVariantMap remoteSnapshot() const;
     bool applyRemote(const QVariantMap& config, QString& error);
     bool loadRemote(const QVariantMap& snapshot, bool replaceDraft = false);
+    QWindow* settingsWindow() const;
     void show();
     void showStats();
+    void setTrayPeer(QString address);
     void setStatus(QString);
     void setPin(QString);
     void setStats(QString);
     void setLiveFormats(QVariantMap formats);
     QVariantMap liveFormats() const;
+    QVariantMap issues() const;
+    void setIssues(QVariantMap issues);
+    Q_INVOKABLE void retryOutputs();
+    bool desktopLocked() const;
+    void setDesktopLocked(bool);
+    void refreshDisplaysIfChanged();
     void setConnected(bool);
     void setBusy(bool);
     // Session-local DDC/CI readback. A negative percentage removes support.
     void setBrightness(QString role, int percent);
     void clearBrightness();
     QVariantMap brightness() const;
+    QVariantMap brightnessPreview() const;
+    Q_INVOKABLE void adjustBrightness(QString role, int percent, bool final);
     Q_INVOKABLE void requestBrightness(QString role, int percent);
     // Transport reads the last applied profile. QML edits a separate draft.
     QVariantMap settings() const;
     void setMacSize(int width, int height);
     QVariantMap draft() const;
     bool dirty() const;
+    QStringList editedRoles() const;
     int centerIndex() const;
     int macIndex() const;
     QString draftValidation() const;
@@ -105,6 +125,8 @@ public:
     Q_INVOKABLE void change(const QString& key, const QVariant& value);
     // target -1 = enabled external displays. Zero leaves a field untouched.
     Q_INVOKABLE void setRates(int target, int fps, int mbps);
+    Q_INVOKABLE void setSourcePreset(int index);
+    Q_INVOKABLE void copyStreamSettings(const QString& role);
     Q_INVOKABLE void setFormat(int target, const QString& key, bool value);
     Q_INVOKABLE void edit(int index, const QString& key, const QVariant& value);
     Q_INVOKABLE void moveMonitor(int index, int x, int y, int snap);
@@ -128,9 +150,12 @@ Q_SIGNALS:
     void remoteReloadRequested();
     void brightnessRequested(QString role, int percent);
     void brightnessChanged();
+    void brightnessPreviewChanged();
     void liveFormatsChanged();
     void connectRequested();
+    void retryRequested();
     void disconnectRequested();
+    void restartRequested();
     void forgetRequested();
     void settingsChanged();
     void draftChanged();
@@ -141,6 +166,7 @@ Q_SIGNALS:
     void validationChanged();
 
 private:
+    void endBrightnessEdit(const QString& role);
     struct Impl;
     std::unique_ptr<Impl> d;
     bool editing() const;

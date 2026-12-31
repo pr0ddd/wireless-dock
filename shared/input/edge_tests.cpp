@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Deliberately test the pure coordinate router. Never start the live cursor timer.
+// Exercise the pure coordinate router without observing the system cursor.
 #include "edge_routes.hpp"
 #include <wd/edges.hpp>
 #include <QCoreApplication>
@@ -134,7 +134,7 @@ void lifecycle() {
     CHECK(!one.sample({52, 200}, 0));
     CHECK(!one.sample({0, 200}, 8));
     CHECK(one.sample({1511, 200}, 16));
-    // Exercise public linkage without arming a timer or touching the cursor.
+    // Exercise public linkage without installing movement observers.
     wd::input::EdgeBridge bridge;
     bridge.configure({}, left, right, center);
     bridge.stop();

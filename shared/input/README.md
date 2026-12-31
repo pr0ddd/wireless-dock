@@ -42,10 +42,11 @@ crossings take priority. Before moving the pointer, the bridge checks the
 current display list, confirms both screen bounds and checks that no display
 occupies the next point beyond the edge.
 
-The timer samples the pointer every 8 ms during motion and every 32 ms after
-350 ms of inactivity. Actual timing depends on the Qt event loop. A crossing
-requires movement toward the edge. If the pointer starts on the edge, move
-it inward first. An 80 ms delay after a crossing prevents immediate bounce-back.
+The Mac observes local and global AppKit movement notifications while the
+workspace is active. It reads the current pointer position once per event
+batch. Coordinates use half-open display bounds, including fractional points
+at the right edge and negative positions above the MacBook. The local
+shortcut router rejects immediate bounce-back after a warp.
 
 [CGWarpMouseCursorPosition](https://developer.apple.com/documentation/coregraphics/cgwarpmousecursorposition(_:))
 moves the cursor without generating input events. The bridge installs no event
@@ -274,7 +275,7 @@ permission confirmed brightness changes on the active LG monitor.
 - Mix 100%, 125% and 150% scaling, change the portrait offset, select text and
   drag a window across three monitors. Test the MacBook trackpad shortcuts
   during a drag and without Accessibility permission.
-- Test Russian and English typing, Ctrl+Space if assigned to input switching,
+- Test typing with multiple input languages, Ctrl+Space if assigned to input switching,
   Command+C/V, Control+arrow keys, Mission Control and Spaces.
 - Hold a key and a mouse button across Alt+Tab, network loss and client exit.
   Verify pointer release in relative mode.

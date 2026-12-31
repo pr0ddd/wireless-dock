@@ -2,12 +2,14 @@
 #include "device.hpp"
 #include "placement.hpp"
 #include "layout.hpp"
+#include "registration.hpp"
 #import <ColorSync/ColorSync.h>
 #import <CoreGraphics/CoreGraphics.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <dlfcn.h>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -33,14 +35,19 @@ void check(CGError result, const char* operation) {
 // WindowServer registers and retires displays asynchronously. Bound every wait,
 // including cleanup, so recovery never loops forever on a removed display.
 template<class Predicate>
-void await(Predicate ready, const std::string& failure) {
-    auto deadline = std::chrono::steady_clock::now() + 2s;
+bool waitFor(Predicate ready, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (!ready()) {
-        if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error(failure);
-        // An AppKit process receives WindowServer changes on its main run loop.
-        // Sleeping here leaves the cached display list stale until the wait expires.
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, false);
+        const auto remaining = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now());
+        if (remaining.count() <= 0) return false;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, remaining.count(), true);
     }
+    return true;
+}
+
+template<class Predicate>
+void await(Predicate ready, const std::string& failure) {
+    if (!waitFor(ready, 2s)) throw std::runtime_error(failure);
 }
 
 std::string uuid(CGDirectDisplayID display) {
@@ -85,6 +92,49 @@ bool isListed(CGDirectDisplayID id) {
     return std::find(ids.begin(), ids.end(), id) != ids.end();
 }
 
+bool hasNativeIdentity(const ActiveDisplay& target) {
+    return CGDisplayVendorNumber(target.id) == detail::dockVendor &&
+           CGDisplayModelNumber(target.id) == detail::product(target.spec.role) &&
+           CGDisplaySerialNumber(target.id) == detail::serial(target.spec.role);
+}
+
+// WindowServer can register an owned virtual output yet keep it out of the
+// desktop (IndependentOutput). A mode transaction alone cannot activate it.
+// Only an explicit setup of a newly owned device may rejoin it, never a
+// background poll, a borrowed screen or a physical display.
+bool rejoinDesktop(const Device& device) {
+    const auto& d = device.active;
+    if (CGDisplayIsOnline(d.id) || CGDisplayIsBuiltin(d.id) ||
+        CGDisplayIsInMirrorSet(d.id) || !detail::ownsNativeDisplay(device)) return false;
+    if (CGDisplayVendorNumber(d.id) && !hasNativeIdentity(d)) return false;
+    using Configure = CGError (*)(CGDisplayConfigRef, CGDirectDisplayID, bool);
+    static auto configure = reinterpret_cast<Configure>(dlsym(RTLD_DEFAULT, "SLSConfigureDisplayIndependentOutput"));
+    if (!configure) throw std::runtime_error("Unable to extend the desktop. Check macOS Displays");
+    CGDisplayConfigRef txn = nullptr;
+    check(CGBeginDisplayConfiguration(&txn), "Begin extending desktop");
+    const auto err = configure(txn, d.id, false);
+    if (err != kCGErrorSuccess) {
+        CGCancelDisplayConfiguration(txn);
+        check(err, "Extend desktop to virtual output");
+    }
+    // An app-only change to IndependentOutput can be undone by the next
+    // placement transaction. Extend this owned output for the login session.
+    // It lives only as long as its CGVirtualDisplay. Modes and placement
+    // stay app-scoped and we never commit a permanent configuration.
+    check(CGCompleteDisplayConfiguration(txn, kCGConfigureForSession), "Commit extended desktop");
+    NSLog(@"Wireless Dock: requested desktop extension for %s", d.spec.role.c_str());
+    return true;
+}
+
+bool matchesSpec(CGDisplayModeRef mode, const DisplaySpec& s) {
+    const auto hz = CGDisplayModeGetRefreshRate(mode);
+    return CGDisplayModeGetWidth(mode) == static_cast<size_t>(s.width) &&
+           CGDisplayModeGetHeight(mode) == static_cast<size_t>(s.height) &&
+           CGDisplayModeGetPixelWidth(mode) == static_cast<size_t>(s.pixelWidth()) &&
+           CGDisplayModeGetPixelHeight(mode) == static_cast<size_t>(s.pixelHeight()) &&
+           (hz == 0 || std::abs(hz - s.fps) <= .25);
+}
+
 bool modeMatches(const Device& device, double* reportedHz = nullptr) {
     const auto& target = device.active;
     const auto& s = target.spec;
@@ -100,20 +150,49 @@ bool modeMatches(const Device& device, double* reportedHz = nullptr) {
                CGDisplayPixelsWide(target.id) == static_cast<size_t>(s.pixelWidth()) &&
                CGDisplayPixelsHigh(target.id) == static_cast<size_t>(s.pixelHeight());
     }
-    const auto hz = CGDisplayModeGetRefreshRate(mode);
-    if (reportedHz) *reportedHz = hz;
-    const bool matches = CGDisplayModeGetWidth(mode) == static_cast<size_t>(s.width) &&
-                         CGDisplayModeGetHeight(mode) == static_cast<size_t>(s.height) &&
-                         CGDisplayModeGetPixelWidth(mode) == static_cast<size_t>(s.pixelWidth()) &&
-                         CGDisplayModeGetPixelHeight(mode) == static_cast<size_t>(s.pixelHeight()) &&
-                         (hz == 0 || std::abs(hz - s.fps) <= .25);
+    if (reportedHz) *reportedHz = CGDisplayModeGetRefreshRate(mode);
+    const bool matches = matchesSpec(mode, s);
     CGDisplayModeRelease(mode);
     return matches;
 }
 
+// applySettings advertises a mode. WindowServer can still select a different
+// default (e.g. 1080p on a 4K display). Only change our own virtual screen.
+bool selectNativeMode(const Device& device, bool requireTiming) {
+    const auto& target = device.active;
+    const auto id = target.id;
+    if (!detail::ownsNativeDisplay(device) || !isListed(id) || !hasNativeIdentity(target) ||
+        CGDisplayIsBuiltin(id) || CGDisplayIsInMirrorSet(id)) return false;
+
+    NSDictionary* options = @{(__bridge NSString*)kCGDisplayShowDuplicateLowResolutionModes: @YES};
+    NSArray* modes = CFBridgingRelease(CGDisplayCopyAllDisplayModes(id, (__bridge CFDictionaryRef)options));
+    NSObject* selected = nil; // Keep the chosen mode alive beyond enumeration.
+    for (NSObject* item in modes) {
+        auto candidate = (__bridge CGDisplayModeRef)item;
+        if (!matchesSpec(candidate, target.spec) ||
+            (requireTiming && CGDisplayModeGetRefreshRate(candidate) == 0)) continue;
+        selected = item;
+        if (CGDisplayModeGetRefreshRate(candidate) != 0) break;
+    }
+    if (!selected) return false;
+
+    CGDisplayConfigRef transaction = nullptr;
+    check(CGBeginDisplayConfiguration(&transaction), "Begin mode selection");
+    const auto err = CGConfigureDisplayWithDisplayMode(transaction, id, (__bridge CGDisplayModeRef)selected, nullptr);
+    if (err != kCGErrorSuccess) {
+        CGCancelDisplayConfiguration(transaction);
+        check(err, "Select virtual display mode");
+    }
+    check(CGCompleteDisplayConfiguration(transaction, kCGConfigureForAppOnly), "Commit virtual display mode");
+    return true;
+}
+
 std::string modeDescription(const ActiveDisplay& target) {
     std::ostringstream result;
-    result << target.spec.role << ", active=" << CGDisplayIsActive(target.id)
+    const auto& s = target.spec;
+    result << s.role << ", requested " << s.width << 'x' << s.height
+           << " pt, " << s.pixelWidth() << 'x' << s.pixelHeight() << " px, " << s.fps
+           << " Hz, active=" << CGDisplayIsActive(target.id)
            << ", online=" << CGDisplayIsOnline(target.id) << ", mirror=" << CGDisplayIsInMirrorSet(target.id);
     auto size = CGDisplayBounds(target.id).size;
     result << ", listed=" << isListed(target.id) << ", bounds=" << size.width << 'x' << size.height
@@ -126,6 +205,41 @@ std::string modeDescription(const ActiveDisplay& target) {
         CGDisplayModeRelease(mode);
     }
     return result.str();
+}
+
+void confirmMode(Device& d, bool requireTiming = false) {
+    bool selected = false;
+    double reportedHz = 0;
+    const auto matched = [&] {
+        return modeMatches(d, &reportedHz) && (!requireTiming || reportedHz > 0);
+    };
+    try {
+        // Control Center may still be publishing the initial desktop configuration.
+        // Only a new, unlisted virtual output can request an extension, exactly once.
+        if (d.owner && d.uuid.empty() && !isListed(d.active.id) &&
+            !waitFor([&] { return isListed(d.active.id); }, 1500ms)) {
+            rejoinDesktop(d);
+        }
+        await([&] {
+            if (matched()) return true;
+            if (!d.owner || selected || !isListed(d.active.id)) return false;
+            selected = selectNativeMode(d, requireTiming);
+            return selected && matched();
+        }, "Requested mode unavailable");
+    } catch (const std::runtime_error& e) {
+        throw std::runtime_error(std::string(e.what()) + " for " + modeDescription(d.active));
+    }
+    if (d.owner && !hasNativeIdentity(d.active))
+        throw std::runtime_error("Unexpected virtual display identity for " + d.active.spec.role);
+    d.uuid = uuid(d.active.id);
+}
+
+bool promoteRefresh(Device& device, const DisplaySpec& requested) {
+    const auto& active = device.active;
+    if (!detail::ownsNativeDisplay(device) || !isListed(active.id) || !hasNativeIdentity(active) ||
+        CGDisplayIsBuiltin(active.id) || CGDisplayIsInMirrorSet(active.id) || uuid(active.id) != device.uuid)
+        return false;
+    return detail::updateNativeRefresh(device, requested);
 }
 
 void applyLayout(const Snapshot& now, const Snapshot& desired) {
@@ -212,7 +326,8 @@ DisplayManager::~DisplayManager() {
     try { stop(); } catch (const std::exception& e) { NSLog(@"Wireless Dock display cleanup: %s", e.what()); }
 }
 
-std::vector<ActiveDisplay> DisplayManager::start(const std::vector<DisplaySpec>& specs, DisplayBackend backend) {
+std::vector<ActiveDisplay> DisplayManager::start(const std::vector<DisplaySpec>& specs, DisplayBackend backend,
+                                                DisplayIssues* issues) {
     mainThread();
     if (state_) throw std::runtime_error("Display session already active");
     validateLayout(specs);
@@ -224,7 +339,7 @@ std::vector<ActiveDisplay> DisplayManager::start(const std::vector<DisplaySpec>&
         fresh->before = snapshot();
         requireExtended(fresh->before);
         state_ = std::move(fresh);
-        return update(specs);
+        return update(specs, issues);
     }
 }
 
@@ -234,8 +349,30 @@ bool DisplayManager::needsUpdate() const {
     @autoreleasepool {
         return !sameLayout(snapshot(), state_->applied) ||
                std::any_of(state_->devices.begin(), state_->devices.end(),
-                           [](const Device& d) { return !modeMatches(d); });
+                           [](const Device& d) { return !d.unavailable && !modeMatches(d); });
     }
+}
+
+bool DisplayManager::observe(std::vector<ActiveDisplay>& screens) {
+    mainThread();
+    if (!state_ || state_->backend != DisplayBackend::Native || screens.size() != state_->devices.size())
+        return false;
+    const auto now = snapshot();
+    for (size_t i = 0; i < screens.size(); ++i) {
+        auto& d = state_->devices[i];
+        auto& active = screens[i];
+        const auto match = now.find(d.uuid);
+        if (d.unavailable || !d.owner || match == now.end() || match->second.mirrored ||
+            match->second.display != d.active.id || !hasNativeIdentity(d.active) || !modeMatches(d)) {
+            d.unavailable = true;
+            active.id = 0;
+            continue;
+        }
+        active.spec.x = int(match->second.bounds.origin.x);
+        active.spec.y = int(match->second.bounds.origin.y);
+    }
+    state_->applied = now;
+    return true;
 }
 
 bool DisplayManager::reflowLaptop(std::vector<ActiveDisplay>& screens) {
@@ -245,7 +382,7 @@ bool DisplayManager::reflowLaptop(std::vector<ActiveDisplay>& screens) {
     if(!detail::onlyLaptopChanged(now,state_->applied)) return false;
     std::vector<ActiveDisplay> active;
     for(const auto& device:state_->devices){
-        if(!device.owner || !modeMatches(device) || uuid(device.active.id)!=device.uuid) return false;
+        if(device.unavailable || !device.owner || !modeMatches(device) || uuid(device.active.id)!=device.uuid) return false;
         // The device retains the profile position relative to the center LG.
         active.push_back(device.active);
     }
@@ -261,10 +398,11 @@ bool DisplayManager::reflowLaptop(std::vector<ActiveDisplay>& screens) {
     return true;
 }
 
-std::vector<ActiveDisplay> DisplayManager::update(const std::vector<DisplaySpec>& specs) {
+std::vector<ActiveDisplay> DisplayManager::update(const std::vector<DisplaySpec>& specs, DisplayIssues* issues) {
     mainThread();
     if (!state_) throw std::runtime_error("No display session");
     validateLayout(specs);
+    if (issues) issues->clear();
     try {
         @autoreleasepool {
             auto& devices = state_->devices;
@@ -276,11 +414,12 @@ std::vector<ActiveDisplay> DisplayManager::update(const std::vector<DisplaySpec>
                 for (std::size_t i = 0; i < specs.size(); ++i) {
                     auto found = std::find_if(old.begin(), old.end(), [&](const Device& prior) {
                         return prior.owner && prior.active.spec.role == specs[i].role &&
-                               detail::sameMode(prior.active.spec, specs[i]) && modeMatches(prior) &&
-                               prior.uuid == uuid(prior.active.id);
+                               modeMatches(prior) && prior.uuid == uuid(prior.active.id);
                     });
-                    if (found != old.end()) {
+                    if (found != old.end() && (detail::sameMode(found->active.spec, specs[i]) ||
+                                               detail::updateNativeRefresh(*found, specs[i]))) {
                         devices[i] = *found;
+                        devices[i].unavailable = false;
                         devices[i].active.spec = specs[i];
                         found->owner = nil;
                     }
@@ -291,19 +430,34 @@ std::vector<ActiveDisplay> DisplayManager::update(const std::vector<DisplaySpec>
             std::vector<ActiveDisplay> active;
             for (std::size_t i = 0; i < specs.size(); ++i) {
                 auto& d = devices[i];
-                if (!d.owner) {
-                    d = state_->backend == DisplayBackend::BetterDisplay
-                        ? detail::borrowBetterDisplay(specs[i]) : detail::createNative(specs[i]);
-                }
-                double reportedHz = 0;
                 try {
-                    await([&] { return modeMatches(d, &reportedHz); }, "Requested mode unavailable");
-                } catch (const std::runtime_error& e) {
-                    throw std::runtime_error(std::string(e.what()) + " for " + modeDescription(d.active));
+                    if (!d.owner && state_->backend != DisplayBackend::BetterDisplay) {
+                        detail::registerNative(d, specs[i], detail::createNative, confirmMode, promoteRefresh);
+                    } else {
+                        if (!d.owner) d = detail::borrowBetterDisplay(specs[i]);
+                        confirmMode(d);
+                    }
+                    active.push_back(d.active);
+                } catch (const std::runtime_error& error) {
+                    if (!issues || state_->backend != DisplayBackend::Native) throw;
+                    issues->emplace(specs[i].role, error.what());
+                    std::vector<Device> failed{std::move(d)};
+                    d = {};
+                    release(failed);
                 }
-                if (!reportedHz) NSLog(@"Wireless Dock: unknown refresh rate for %s", specs[i].role.c_str());
-                d.uuid = uuid(d.active.id);
-                active.push_back(d.active);
+            }
+            if (issues && !issues->empty()) {
+                devices.erase(std::remove_if(devices.begin(), devices.end(),
+                    [](const auto& device) { return !device.owner; }), devices.end());
+                if (active.empty()) {
+                    stop();
+                    return {};
+                }
+                std::vector<DisplaySpec> layout;
+                for (const auto& a : active) layout.push_back(a.spec);
+                detail::arrangeSurvivors(layout);
+                for (size_t i = 0; i < layout.size(); ++i)
+                    devices[i].active.spec = active[i].spec = layout[i];
             }
             const auto now = snapshot();
             requireExtended(now);
@@ -311,10 +465,6 @@ std::vector<ActiveDisplay> DisplayManager::update(const std::vector<DisplaySpec>
             for (const auto& d : devices) {
                 if (!assigned.insert(d.active.id).second)
                     throw std::runtime_error("Duplicate display capture source");
-                if (d.owner && (CGDisplayVendorNumber(d.active.id) != detail::dockVendor ||
-                                CGDisplayModelNumber(d.active.id) != detail::product(d.active.spec.role) ||
-                                CGDisplaySerialNumber(d.active.id) != detail::serial(d.active.spec.role)))
-                    throw std::runtime_error("Unexpected virtual display identity for " + d.active.spec.role);
                 auto match = now.find(d.uuid);
                 if (match == now.end() || match->second.display != d.active.id)
                     throw std::runtime_error("Display identity changed during setup");

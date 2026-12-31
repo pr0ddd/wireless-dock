@@ -24,6 +24,7 @@ public:
 
 Q_SIGNALS:
     void changed(int track, int percent);
+    void signalMode(int track, QString mode);
     void failed(int track, QString why);
 
 private:

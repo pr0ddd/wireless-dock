@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # User-selected sign-in shortcut. No service, scheduled task or elevation.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$ClientExe)
+param(
+    [Parameter(Mandatory)][string]$ClientExe,
+    [switch]$Connect
+)
 $ErrorActionPreference='Stop'
 $file=Get-Item -LiteralPath $ClientExe
 if($file.PSIsContainer -or $file.Name -ne 'WirelessDockClient.exe'){
@@ -12,17 +15,21 @@ if(!$startup -or !(Test-Path -LiteralPath $startup)){throw 'User Startup folder 
 $shortcut=Join-Path $startup 'Wireless Dock.lnk'
 $shell=New-Object -ComObject WScript.Shell
 $link=$shell.CreateShortcut($shortcut)
-if((Test-Path -LiteralPath $shortcut) -and
-   ((Split-Path -Leaf $link.TargetPath) -ne 'WirelessDockClient.exe' -or $link.Arguments -ne '--tray')){
+$exists=Test-Path -LiteralPath $shortcut
+if($exists -and ((Split-Path -Leaf $link.TargetPath) -ne 'WirelessDockClient.exe' -or
+                 $link.Arguments -notin @('--tray', '--tray --connect'))){
     throw 'An unrelated shortcut already uses this name.'
 }
+$start=$Connect.IsPresent
+if($exists -and !$PSBoundParameters.ContainsKey('Connect')){ $start=$link.Arguments -eq '--tray --connect' }
+$launchArgs=if($start){'--tray --connect'}else{'--tray'}
 $link.TargetPath=$file.FullName
-$link.Arguments='--tray'
+$link.Arguments=$launchArgs
 $link.WorkingDirectory=$file.DirectoryName
 $link.Description='Wireless Dock display agent'
 $link.Save()
 $saved=$shell.CreateShortcut($shortcut)
-if($saved.TargetPath -ne $file.FullName -or $saved.Arguments -ne '--tray'){
+if($saved.TargetPath -ne $file.FullName -or $saved.Arguments -ne $launchArgs){
     throw 'Shortcut verification failed.'
 }
-Write-Output ("Verified user Startup shortcut: {0} {1}" -f $saved.TargetPath,$saved.Arguments)
+Write-Output ("Wireless Dock at sign-in: {0}" -f $saved.Arguments)

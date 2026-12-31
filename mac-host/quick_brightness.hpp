@@ -9,8 +9,9 @@ class QAction;
 namespace wd {
 namespace ui { class Panel; }
 
-// The widget may only ask for the UI. A URL cannot select a display or
-// alter brightness, the profile, or connection state.
+enum class TrayCommand { Offline, Pending, Review, Connect, Cancel, Disconnect, Undock };
+TrayCommand updateConnectionAction(QAction& action, const ui::Panel& panel, bool hostActive, bool pending);
+
 inline bool brightnessLink(const QUrl& url, const QString& bundleId) {
     return url.isValid() && url == QUrl(bundleId.toLower() + "://brightness");
 }

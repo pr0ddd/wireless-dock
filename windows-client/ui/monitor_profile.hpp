@@ -26,10 +26,9 @@ inline void setOrigin(QVariantMap& tile, QPoint p) {
     tile["y"] = qBound(-Limit, p.y(), Limit);
 }
 
-inline QVariantMap defaultRow(const QString& role, int count, const QVariantMap& screen = {},
-                              bool homePortrait = true) {
+inline QVariantMap defaultRow(const QString& role, int count, const QVariantMap& screen = {}) {
     const bool main = role == "center";
-    const bool portrait = (homePortrait && count == 3 && role == "right") || screen["orientation"].toInt() == 90;
+    const bool portrait = screen["orientation"].toInt() == 90;
     return {{"role", role}, {"x", 0}, {"y", 0}, {"width", portrait ? 1080 : 1920},
             {"height", portrait ? 1920 : 1080}, {"rotation", portrait ? 90 : 0},
             {"fps", count == 3 ? 90 : main ? 120 : 60},
@@ -80,17 +79,17 @@ inline QString uniqueSerial(const QVariantList& screens, int index) {
 
 // Slots are always in physical screen order. A manual binding overrides
 // just its own slot. A collision remains visible until explicitly resolved.
-inline QVariantList resolve(QVariantList rows, const QVariantList& screens) {
+inline QVariantList resolve(QVariantList rows, const QVariantList& screens, const QSet<int>& missing = {}) {
     for (int i = 0; i < rows.size(); ++i) {
         auto m = rows.at(i).toMap();
         const auto name = m["screen"].toString();
         const int matched = name.isEmpty() ? i : findScreen(screens, name, m["serial"].toString());
-        const bool present = matched >= 0 && matched < screens.size();
+        const bool mapped = matched >= 0 && matched < screens.size();
         m["autoScreen"] = name.isEmpty();
         if (!m.contains("source")) m["source"] = "mac";
         for (auto key : {"suspend", "macInput"}) if (!m.contains(key)) m[key] = QString::fromLatin1(key)=="macInput";
-        m["present"] = present;
-        if (present) m["screen"] = screens.at(matched).toMap()["name"];
+        m["present"] = mapped && !missing.contains(matched);
+        if (mapped) m["screen"] = screens.at(matched).toMap()["name"];
         m.remove("serial");
         rows[i] = m;
     }
@@ -248,6 +247,37 @@ inline bool sameDesk(const QVariantList& old, const QVariantList& current) {
     return true;
 }
 
+// Keep logical slots in session order while Windows reports a subset of the
+// desk. The missing slots still identify their original outputs on the wire.
+// A new or ambiguous device must go through the normal desk adaptation.
+struct SessionInventory {
+    QVariantList screens;
+    QSet<int> missing;
+};
+
+inline SessionInventory sessionInventory(const QVariantList& previous, const QVariantList& physical, bool connected) {
+    if (!connected || previous.isEmpty() || physical.size() > previous.size() || physical == previous)
+        return {physical, {}};
+    SessionInventory result{previous, {}};
+    for (int i = 0; i < previous.size(); ++i) result.missing.insert(i);
+    for (int i = 0; i < physical.size(); ++i) {
+        const auto device = physical.at(i).toMap();
+        const auto name = device["name"].toString();
+        const int index = findScreen(previous, name, uniqueSerial(physical, i));
+        if (index < 0 || !result.missing.remove(index)) return {physical, {}};
+        const auto prior = previous.at(index).toMap();
+        if (device["serial"].toString() != prior["serial"].toString()) return {physical, {}};
+        result.screens[index] = device;
+    }
+    QSet<QString> assigned;
+    for (const auto& screen : result.screens) {
+        const auto name = screen.toMap()["name"].toString();
+        if (assigned.contains(name)) return {physical, {}};
+        assigned.insert(name);
+    }
+    return result;
+}
+
 inline QStringList rolesFor(const QVariantList& screens, const QVariantList& preferences) {
     const int count = int(screens.size());
     if (count < 2) return {"center"};
@@ -326,13 +356,11 @@ inline void adapt(QVariantMap& profile, const QVariantList& screens) {
         // On a changed desk, carry video preferences with the physical panel,
         // never with the old position. The most recent matching desk wins.
         QVariantList preferred(current.size());
-        bool knownTriple = false;
         for (const auto& saved : history) {
             const auto desk = saved.toMap();
             const auto savedSlots = desk["inventory"].toList();
             const auto oldRows = desk["monitors"].toList();
             if ((!savedSlots.isEmpty() && savedSlots.size() != oldRows.size()) || !validRows(oldRows)) continue;
-            if (savedSlots.size() == 3) knownTriple = true;
             for (int j = 0; j < oldRows.size(); ++j) {
                 auto row = oldRows.at(j).toMap();
                 const auto slot = savedSlots.value(j).toMap();
@@ -359,9 +387,7 @@ inline void adapt(QVariantMap& profile, const QVariantList& screens) {
                     break;
                 }
             }
-            // The original three-panel home desk defaults to portrait on
-            // the right. A replacement screen follows its own orientation.
-            if (m.isEmpty()) m = defaultRow(role, int(screens.size()), screens.value(i).toMap(), !knownTriple);
+            if (m.isEmpty()) m = defaultRow(role, int(screens.size()), screens.value(i).toMap());
             m["role"] = role;
             if (role == "center") m["enabled"] = true;
             rows.append(m);

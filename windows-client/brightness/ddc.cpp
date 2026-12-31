@@ -27,7 +27,7 @@ BOOL CALLBACK enumerate(HMONITOR handle, HDC, LPRECT, LPARAM data) {
 
 // One GDI desktop can drive several physical panels in clone mode. Reject
 // that case even when a DDC driver exposes just one of the cloned panels.
-QString targetPath(const QString& gdi, QString& error) {
+QString targetPath(const QString& gdi, QString& error, QString* signalMode) {
     constexpr UINT32 flags = QDC_ONLY_ACTIVE_PATHS;
     UINT32 pathCount = 0, modeCount = 0;
     LONG rc = GetDisplayConfigBufferSizes(flags, &pathCount, &modeCount);
@@ -71,12 +71,23 @@ QString targetPath(const QString& gdi, QString& error) {
             return {};
         }
         selected = QString::fromWCharArray(target.monitorDevicePath);
+        const auto index = path.targetInfo.modeInfoIdx;
+        if (signalMode && index < modeCount && modes[index].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET) {
+            const auto& signal = modes[index].targetMode.targetVideoSignalInfo;
+            const auto rate = signal.vSyncFreq;
+            if (rate.Denominator && signal.activeSize.cx && signal.activeSize.cy) {
+                *signalMode = QString("%1x%2 %3 Hz pixelClock=%4")
+                    .arg(signal.activeSize.cx).arg(signal.activeSize.cy)
+                    .arg(double(rate.Numerator) / rate.Denominator, 0, 'f', 3)
+                    .arg(qulonglong(signal.pixelRate));
+            }
+        }
     }
     if (selected.isEmpty()) error = QStringLiteral("Display is no longer active");
     return selected;
 }
 
-bool matches(Binding& expected, const Token& active, QString& error) {
+bool matches(Binding& expected, const Token& active, QString& error, QString* signalMode = nullptr) {
     if (!active->load()) {
         error = QStringLiteral("Selection changed");
         return false;
@@ -97,7 +108,7 @@ bool matches(Binding& expected, const Token& active, QString& error) {
         error = QStringLiteral("Missing or ambiguous display");
         return false;
     }
-    const auto path = targetPath(expected.gdi, error);
+    const auto path = targetPath(expected.gdi, error, signalMode);
     if (path.isEmpty()) return false;
     if ((!expected.target.isEmpty() && expected.target != path) || !active->load()) {
         error = QStringLiteral("Selected physical display changed");
@@ -260,7 +271,7 @@ Result execute(Binding binding, Command command, const Token& active) {
         return out;
     }
     Physical display;
-    if (!matches(out.binding, active, out.error) || !display.open(out.binding, out.error) ||
+    if (!matches(out.binding, active, out.error, init ? &out.signalMode : nullptr) || !display.open(out.binding, out.error) ||
         !active->load() || !display.prepare(out, init, active)) return out;
     const auto before = out.level;
     out.original = before.current;

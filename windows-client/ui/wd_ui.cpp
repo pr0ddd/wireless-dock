@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "wd_ui.hpp"
+#include "brightness_edit.hpp"
 #include "remote_profile.hpp"
 #include "monitor_profile.hpp"
 #include "../bitrates.hpp"
+#include "../../shared/input/desk_controls.hpp"
+#include "../../shared/windows_display.hpp"
 
 #include <QApplication>
 #include <QAudioDevice>
@@ -18,6 +21,7 @@
 #include <QQuickItem>
 #include <QScreen>
 #include <QSettings>
+#include <QShortcut>
 #include <QSystemTrayIcon>
 #include <algorithm>
 #include <array>
@@ -89,13 +93,14 @@ QVariantList screenInfo() {
         const auto size = s->size() * s->devicePixelRatio();
         if (size.isEmpty()) continue;
         const int orientation = size.width() < size.height() ? 90 : 0;
+        const auto refresh = display::desktopRefresh(s);
         const QString label = QString("%1%2×%3  ·  %4 Hz  ·  %5%")
-                .arg(s->name().isEmpty() ? QString() : s->name() + "  ·  ").arg(size.width()).arg(size.height()).arg(qRound(s->refreshRate()))
+                .arg(s->name().isEmpty() ? QString() : s->name() + "  ·  ").arg(size.width()).arg(size.height()).arg(qRound(refresh))
                 .arg(qRound(s->devicePixelRatio() * 100));
         list.append(QVariantMap{{"name", s->name()}, {"label", label}, {"serial", s->serialNumber()},
                                 {"primary", s == QGuiApplication::primaryScreen()},
                                 {"width", size.width()}, {"height", size.height()}, {"orientation", orientation},
-                                {"refresh", s->refreshRate()}, {"dpr", s->devicePixelRatio()}});
+                                {"refresh", refresh}, {"dpr", s->devicePixelRatio()}});
     }
     return list;
 }
@@ -108,27 +113,35 @@ struct Panel::Impl {
         QMediaDevices devices;
         QMenu menu;
         QSystemTrayIcon tray;
+        QString peer;
+        QAction* summary = nullptr;
+        QAction* stop = nullptr;
     };
     // These objects are never constructed by the Mac's remote editor.
     std::unique_ptr<Local> local;
     QVariantList remoteOutputs;
     QVariantMap liveFormats;
+    QVariantMap issues;
     bool background = false;
     bool available = false;
     bool loaded = false;
+    bool canQueue = false;
     QVariantMap applied;
     QSize macSize{1512, 982};
     bool macVisible = true;
     QVariantMap profiles, workspaces;
-    QVariantMap controls{{"cmd",2},{"option",1},{"ctrl",0},{"scroll",0},{"clipboard",0},{"files",0},{"switchKey",0}};
+    QVariantMap controls;
     QString profile;
     QVariantMap appearance;
     QVariantMap current;
     QVariantList screens;
+    QVariantList observedScreens;
+    QSet<int> missingScreens;
     QString status, pin, stats;
     struct Readback { QString screen; int percent; };
     QHash<QString, Readback> brightness;
-    bool connected = false, busy = false;
+    QHash<QString, BrightnessEdit*> edits;
+    bool connected = false, busy = false, desktopLocked = false;
     QQuickWindow* window = nullptr;
     std::unique_ptr<QQmlApplicationEngine> engine;
 };
@@ -138,14 +151,18 @@ Panel::Panel(QObject* parent, bool remoteEditor, bool background) : QObject(pare
     QVariantMap stored;
     if (!remoteEditor) {
         d->local = std::make_unique<Impl::Local>();
-        d->screens = screenInfo();
+        d->observedScreens = d->screens = screenInfo();
         stored = QJsonDocument::fromJson(d->local->store.value("v1").toByteArray()).toVariant().toMap();
     }
     if(remoteEditor){
         QSettings prefs(QSettings::IniFormat,QSettings::UserScope,"WirelessDock","Workspaces");
         d->workspaces=QJsonDocument::fromJson(prefs.value("profiles").toByteArray()).toVariant().toMap();
-        for(auto it=d->controls.begin();it!=d->controls.end();++it)
-            it.value()=prefs.value(it.key(),it.value()).toInt();
+        for(const auto& item:desk::controls)
+            d->controls.insert(item.name,item.read(prefs.value(item.name)));
+        if(!prefs.contains(desk::sideEdges.name))
+            d->controls[desk::sideEdges.name]=int(QSettings().value(desk::sideEdges.name,true).toBool());
+    }else{
+        for(const auto& item:desk::controls) d->controls.insert(item.name,item.initial);
     }
     d->appearance = {{"language", "en"},
                      {"dark", stored.value("dark", true).toBool()},
@@ -190,6 +207,7 @@ Panel::Panel(QObject* parent, bool remoteEditor, bool background) : QObject(pare
     const auto icon = logo();
     connect(this, &Panel::settingsChanged, this, &Panel::validationChanged);
     connect(this, &Panel::draftChanged, this, &Panel::brightnessChanged);
+    connect(this, &Panel::brightnessChanged, this, &Panel::brightnessPreviewChanged);
     if (!remote()) {
         connect(qApp, &QGuiApplication::screenAdded, this, &Panel::watchScreens);
         connect(qApp, &QGuiApplication::screenRemoved, this, &Panel::watchScreens);
@@ -198,11 +216,14 @@ Panel::Panel(QObject* parent, bool remoteEditor, bool background) : QObject(pare
         connect(this, &Panel::validationChanged, this, &Panel::updateTray);
         connect(this, &Panel::stateChanged, this, &Panel::updateTray);
         watchScreens();
-        if (QSystemTrayIcon::isSystemTrayAvailable()) {
+        updateTray();
+        if (d->background || QSystemTrayIcon::isSystemTrayAvailable()) {
             d->local->tray.setIcon(icon);
             d->local->tray.setContextMenu(&d->local->menu);
-            if (!d->background) connect(&d->local->tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
-                if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) show();
+            connect(&d->local->tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+                if (d->background) {
+                    if (reason == QSystemTrayIcon::Trigger) d->local->menu.popup(QCursor::pos());
+                } else if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) show();
             });
             d->local->tray.show();
         }
@@ -215,12 +236,21 @@ Panel::Panel(QObject* parent, bool remoteEditor, bool background) : QObject(pare
     d->window = qobject_cast<QQuickWindow*>(d->engine->rootObjects().value(0));
     if (!d->window) throw std::runtime_error("Unable to load Wireless Dock QML");
     d->window->setIcon(icon);
+#ifdef Q_OS_MACOS
+    if (remote()) new QShortcut(QKeySequence::Close, d->window, d->window, &QWindow::close);
+#endif
 }
 
 Panel::~Panel() = default;
 bool Panel::remote() const { return !d->local; }
 bool Panel::remoteAvailable() const { return !remote() || d->available; }
 bool Panel::remoteLoaded() const { return !remote() || d->loaded; }
+bool Panel::canQueueConnection() const { return remote() && d->canQueue && !d->available; }
+void Panel::setCanQueueConnection(bool enabled) {
+    if (!remote() || d->canQueue==enabled) return;
+    d->canQueue=enabled;
+    Q_EMIT stateChanged();
+}
 void Panel::setRemoteAvailable(bool available) {
     if (!remote() || available == d->available) return;
     d->available = available;
@@ -309,6 +339,7 @@ bool Panel::loadRemote(const QVariantMap& packet, bool replaceDraft) {
     d->profiles = {{d->profile, d->current}};
     d->applied = snapshot();
     d->loaded = true;
+    for (const auto& role : d->edits.keys()) endBrightnessEdit(role);
     d->brightness.clear();
     const auto levels = packet["brightness"].toMap();
     for (const auto& v : settings()["monitors"].toList()) {
@@ -324,10 +355,11 @@ bool Panel::loadRemote(const QVariantMap& packet, bool replaceDraft) {
     return true;
 }
 
+QWindow* Panel::settingsWindow() const { return d->window; }
 void Panel::show() {
     if (!d->window) return;
     if (remote()) d->window->setProperty("page", 0);
-    if (!remote() && screenInfo() != d->screens) watchScreens();
+    refreshDisplaysIfChanged();
     if (d->window->visibility() == QWindow::Minimized) d->window->showNormal();
     else d->window->show();
     d->window->raise();
@@ -345,6 +377,26 @@ void Panel::showStats() {
 void Panel::setStatus(QString value) { d->status = value; Q_EMIT stateChanged(); }
 void Panel::setStats(QString value) { d->stats = value; Q_EMIT statsChanged(); }
 QVariantMap Panel::liveFormats() const { return d->liveFormats; }
+QVariantMap Panel::issues() const {
+    auto issues = d->issues;
+    if (!d->missingScreens.isEmpty()) {
+        for (const auto& value : settings()["monitors"].toList()) {
+            const auto row = value.toMap();
+            const auto role = row["role"].toString();
+            if (row["enabled"].toBool() && !row["present"].toBool() && !issues.contains(role))
+                issues.insert(role, role + " · Display disconnected");
+        }
+    }
+    return issues;
+}
+void Panel::setIssues(QVariantMap issues) {
+    if (issues == d->issues) return;
+    d->issues = std::move(issues);
+    Q_EMIT stateChanged();
+}
+void Panel::retryOutputs() {
+    if (connected() && !busy() && !editing() && !issues().isEmpty()) Q_EMIT retryRequested();
+}
 void Panel::setLiveFormats(QVariantMap formats) {
     if (d->liveFormats == formats) return;
     d->liveFormats = std::move(formats);
@@ -356,16 +408,27 @@ void Panel::setPin(QString value) {
     Q_EMIT stateChanged();
     if (!value.isEmpty()) show();
 }
+bool Panel::desktopLocked() const { return d->desktopLocked; }
+void Panel::setDesktopLocked(bool value) {
+    if (value == d->desktopLocked) return;
+    d->desktopLocked = value;
+    Q_EMIT stateChanged();
+}
 void Panel::setConnected(bool value) {
     d->connected = value;
     if (value) {
         d->pin.clear();
         if (!remote()) { d->busy = false; if (d->window) d->window->hide(); }
     }
-    else clearBrightness();
+    else {
+        d->issues.clear();
+        clearBrightness();
+        if (!remote() && d->observedScreens != d->screens) refresh();
+    }
     Q_EMIT stateChanged();
 }
 void Panel::setBusy(bool value) {
+    if (value) for (const auto& role : d->edits.keys()) endBrightnessEdit(role);
     d->busy = value;
     if (!value) d->pin.clear();
     Q_EMIT stateChanged();
@@ -374,6 +437,7 @@ void Panel::setBusy(bool value) {
 void Panel::setBrightness(QString role, int percent) {
     if (!connected() || !remoteAvailable()) return;
     if (percent < 0 || percent > 100) {
+        endBrightnessEdit(role);
         if (d->brightness.remove(role)) Q_EMIT brightnessChanged();
         return;
     }
@@ -381,6 +445,8 @@ void Panel::setBrightness(QString role, int percent) {
         const auto m = entry.toMap();
         if (m["role"] != role || !m["present"].toBool() || !m["enabled"].toBool()) continue;
         const auto screen = m["screen"].toString();
+        auto edit = d->edits.value(role);
+        if (edit && (edit->screen != screen || edit->confirmed(percent))) endBrightnessEdit(role);
         const auto old = d->brightness.constFind(role);
         if (old != d->brightness.cend() && old->screen == screen && old->percent == percent) return;
         d->brightness.insert(role, {screen, percent});
@@ -390,6 +456,7 @@ void Panel::setBrightness(QString role, int percent) {
 }
 void Panel::clearBrightness() {
     if (d->brightness.isEmpty()) return;
+    for (const auto& role : d->edits.keys()) endBrightnessEdit(role);
     d->brightness.clear();
     Q_EMIT brightnessChanged();
 }
@@ -406,10 +473,45 @@ QVariantMap Panel::brightness() const {
     }
     return result;
 }
+QVariantMap Panel::brightnessPreview() const {
+    auto result = brightness();
+    for (auto it = d->edits.cbegin(); it != d->edits.cend(); ++it)
+        if (result.contains(it.key()) && d->brightness.value(it.key()).screen == it.value()->screen)
+            result[it.key()] = it.value()->target;
+    return result;
+}
+
+void Panel::endBrightnessEdit(const QString& role) {
+    if (auto* edit = d->edits.take(role)) {
+        edit->cancel();
+        Q_EMIT brightnessPreviewChanged();
+    }
+}
+
+void Panel::adjustBrightness(QString role, int percent, bool final) {
+    if (busy() || !remoteAvailable() || !brightness().contains(role) || percent < 0 || percent > 100)
+        return endBrightnessEdit(role);
+    const auto reading = d->brightness.value(role);
+    auto* edit = d->edits.value(role);
+    if (edit && edit->screen != reading.screen) return endBrightnessEdit(role);
+    if (!edit) {
+        if (reading.percent == percent) return;
+        edit = new BrightnessEdit(this, reading.screen, reading.percent);
+        d->edits.insert(role, edit);
+        edit->expire = [this, role] { endBrightnessEdit(role); };
+        edit->send = [this, role, edit](int level) {
+            if (edit != d->edits.value(role) || edit->screen != d->brightness.value(role).screen) return;
+            requestBrightness(role, level);
+        };
+    }
+    edit->move(percent, final);
+    Q_EMIT brightnessPreviewChanged();
+}
+
 void Panel::requestBrightness(QString role, int percent) {
     if (!remoteAvailable() || busy() || percent < 0 || percent > 100) return;
     const auto readings = brightness();
-    if (readings.contains(role) && readings[role].toInt() != percent)
+    if (readings.contains(role))
         Q_EMIT brightnessRequested(role, percent);
 }
 
@@ -426,11 +528,14 @@ static QSettings workspaceStore(){
 }
 QVariantMap Panel::controls() const {return d->controls;}
 void Panel::setControl(QString key,int value){
-    if(!remote() || !d->controls.contains(key) || value<0 ||
-       value>((key=="cmd" || key=="option" || key=="ctrl") ? 2 : 1)) return;
-    d->controls[key]=value;
-    workspaceStore().setValue(key,value);
-    emit controlsChanged();
+    if(!remote() || d->controls.value(key)==value) return;
+    for(const auto& item:desk::controls){
+        if(key!=item.name || !item.accepts(value)) continue;
+        d->controls[key]=value;
+        workspaceStore().setValue(key,value);
+        emit controlsChanged();
+        return;
+    }
 }
 void Panel::controlWindows(QString role){
     if(remote() && connected() && !busy() && !dirty()) emit windowsRequested(role);
@@ -511,7 +616,7 @@ QVariantMap Panel::resolveConfig(QVariantMap config) const {
     config.remove("inventory");
     config.remove("desks");
     if (config["viewOnly"].toBool() || config["relative"].toBool()) config["localCursor"] = false;
-    auto list = resolve(config["monitors"].toList(), d->screens);
+    auto list = resolve(config["monitors"].toList(), d->screens, d->missingScreens);
     config["monitors"] = list;
     auto mac = config["macbook"].toMap();
     const auto panel = bounds(mac);
@@ -593,14 +698,13 @@ QString Panel::validate(const QVariantMap& config) const {
     }
     if (!connectedTiles(occupied))
         return "Join the display edges so the pointer can move between screens.";
-    const bool video=std::any_of(rows.begin(),rows.end(),[](auto v){
-        const auto m=v.toMap();return m["enabled"].toBool() && m["source"]!="windows";
-    });
-    if (video && !config["outputId"].toString().isEmpty() && config["audio"].toBool()) {
-        for (const auto& item : outputs()) if (item.toMap()["id"] == config["outputId"]) return {};
-        return "Select an available audio device.";
-    }
+    // A saved HDMI output can disappear with its display. Allow other
+    // screens to run silently until that specific audio device returns.
     return {};
+}
+
+void Panel::refreshDisplaysIfChanged() {
+    if (!remote() && screenInfo() != d->observedScreens) watchScreens();
 }
 
 void Panel::watchScreens() {
@@ -614,15 +718,18 @@ void Panel::watchScreens() {
 }
 void Panel::refresh() {
     if (remote()) return;
-    const auto screens = screenInfo();
-    if (screens != d->screens) {
-        clearBrightness();
-        setLiveFormats({});
-        if (inventory(screens) != inventory(d->screens)) {
+    d->observedScreens = screenInfo();
+    auto next = sessionInventory(d->screens, d->observedScreens, connected());
+    const bool presenceChanged = next.missing != d->missingScreens;
+    if (next.screens != d->screens || presenceChanged) {
+        const bool changedDesk = inventory(next.screens) != inventory(d->screens);
+        d->screens = std::move(next.screens);
+        d->missingScreens = std::move(next.missing);
+        if (changedDesk) {
             auto refreshProfiles = [&](QVariantMap profiles) {
                 for (auto it = profiles.begin(); it != profiles.end(); ++it) {
                     auto profile = it.value().toMap();
-                    adapt(profile, screens);
+                    adapt(profile, d->screens);
                     it.value() = profile;
                 }
                 return profiles;
@@ -632,8 +739,20 @@ void Panel::refresh() {
             d->profiles = refreshProfiles(d->profiles);
             d->applied["profiles"] = refreshProfiles(d->applied["profiles"].toMap());
             d->current = d->profiles[d->profile].toMap();
+            clearBrightness();
+            setLiveFormats({});
+        } else if (presenceChanged) {
+            auto formats = d->liveFormats;
+            for (const auto& entry : settings()["monitors"].toList()) {
+                const auto row = entry.toMap();
+                if (row["present"].toBool()) continue;
+                const auto role = row["role"].toString();
+                d->brightness.remove(role);
+                formats.remove(role);
+            }
+            setLiveFormats(formats);
         }
-        d->screens = screens;
+        if (presenceChanged) Q_EMIT stateChanged();
     }
     Q_EMIT devicesChanged();
     Q_EMIT draftChanged();
@@ -643,6 +762,25 @@ QVariantMap Panel::snapshot() const {
     return {{"profiles", d->profiles}, {"active", d->profile}, {"appearance", d->appearance}};
 }
 bool Panel::dirty() const { return d->applied != snapshot(); }
+QStringList Panel::editedRoles() const {
+    QStringList roles;
+    if (!dirty()) return roles;
+    const auto previous = settings();
+    const auto next = draft();
+    QHash<QString, QVariantMap> rows;
+    for (const auto& value : previous["monitors"].toList()) {
+        const auto row = value.toMap();
+        rows.insert(row["role"].toString(), row);
+    }
+    for (const auto& value : next["monitors"].toList()) {
+        const auto row = value.toMap();
+        const auto role = row["role"].toString();
+        if (row != rows.value(role)) roles.append(role);
+    }
+    if (previous["macbook"] != next["macbook"]) roles.append("macbook");
+    return roles;
+}
+
 void Panel::updateDraft() {
     d->profiles[d->profile] = d->current;
     Q_EMIT draftChanged();
@@ -710,6 +848,39 @@ void Panel::setRates(int target, int fps, int mbps) {
 
 void Panel::setFormat(int target, const QString& key, bool value) {
     if (key == "yuv444" || key == "hidpi") editStreams(target, {{key, value}});
+}
+
+void Panel::setSourcePreset(int index) {
+    if (!remote() || busy() || !remoteAvailable() || !remoteLoaded() || index < 0 || index > 3) return;
+    auto rows = d->current["monitors"].toList();
+    bool firstSide = true;
+    bool changed = false;
+    for (auto& value : rows) {
+        auto row = value.toMap();
+        if (!row["enabled"].toBool()) continue;
+        const bool center = row["role"] == "center";
+        const bool windows = index == 3 || (index == 1 && !center && firstSide) || (index == 2 && center);
+        if (!center) firstSide = false;
+        const auto source = windows ? QStringLiteral("windows") : QStringLiteral("mac");
+        if (row["source"] == source) continue;
+        row["source"] = source;
+        value = row;
+        changed = true;
+    }
+    if (!changed) return;
+    d->current["monitors"] = rows;
+    updateDraft();
+}
+
+void Panel::copyStreamSettings(const QString& role) {
+    const auto rows = d->current["monitors"].toList();
+    const int index = roleIndex(rows, role);
+    if (index < 0) return;
+    const auto source = rows.at(index).toMap();
+    if (!source["enabled"].toBool() || source["source"] == "windows") return;
+    QVariantMap fields;
+    for (auto key : {"fps", "bitrate", "yuv444", "hidpi"}) fields.insert(key, source[key]);
+    editStreams(-1, fields);
 }
 
 void Panel::editStreams(int target, const QVariantMap& fields) {
@@ -856,7 +1027,7 @@ void Panel::selectBitrate(int index) {
     auto nextRows=next["monitors"].toList();
     const auto oldRows=d->current["monitors"].toList();
     for(int i=0;i<nextRows.size();++i)
-        if(oldRows[i].toMap()["source"]=="windows") nextRows[i]=oldRows[i];
+        if(oldRows[i].toMap()["source"]=="windows" || !oldRows[i].toMap()["enabled"].toBool()) nextRows[i]=oldRows[i];
     next["monitors"]=nextRows;
     if(next==d->current) return;
     d->current=next;
@@ -969,22 +1140,34 @@ void Panel::remap(int from, int to) {
 }
 
 void Panel::toggle() {
+    if (canQueueConnection()) {
+        if (busy()) Q_EMIT disconnectRequested();
+        else if (!dirty()) Q_EMIT connectRequested();
+        return;
+    }
     if (!remoteAvailable() || !remoteLoaded()) return;
     if (connected() || busy()) Q_EMIT disconnectRequested();
-    else if (validation().isEmpty()) Q_EMIT connectRequested();
+    else if ((remote() && desktopLocked()) || validation().isEmpty()) Q_EMIT connectRequested();
     else show();
 }
+void Panel::setTrayPeer(QString address) {
+    if (!d->background || d->local->peer == address) return;
+    d->local->peer = std::move(address);
+    updateTray();
+}
+
 void Panel::updateTray() {
     if (remote()) return;
-    d->local->tray.setToolTip("Wireless Dock\n" + d->status.left(100));
+    const auto version = QCoreApplication::applicationVersion();
+    const auto suffix = version.isEmpty() ? QString() : " " + version;
     if (d->background) {
-        auto& menu = d->local->menu;
+        auto& local = *d->local;
+        auto& menu = local.menu;
         if (menu.actions().isEmpty()) {
-            menu.addAction(QString())->setEnabled(false);
-            menu.addAction(QString(), this, &Panel::disconnectRequested);
-            menu.addSeparator();
-            menu.addAction(QString(), this, [] { QCoreApplication::quit(); });
-            auto* permissions=menu.addMenu("Paired Mac");
+            local.summary = menu.addAction(QString());
+            local.summary->setEnabled(false);
+            local.stop = menu.addAction(QString(), this, &Panel::disconnectRequested);
+            auto* permissions=menu.addMenu("Permissions");
             for(QString field: {QString("workspacePeer"),QString("sharingPeer")}){
                 auto* action=permissions->addAction(field=="workspacePeer" ? "Allow Windows control" : "Allow clipboard and files");
                 action->setCheckable(true);
@@ -1001,17 +1184,26 @@ void Panel::updateTray() {
                     emit workspacePermissionChanged();
                 });
             }
+            menu.addSeparator();
+            menu.addAction("Restart Wireless Dock", this, &Panel::restartRequested);
+            menu.addAction("Quit", this, [] { QCoreApplication::quit(); });
         }
-        const auto actions = menu.actions();
-        QString summary = d->status.simplified().left(96);
-        if (summary.isEmpty())
-            summary = connected() ? ("Connected") : ("Disconnected");
-        actions[0]->setText("Wireless Dock  ·  " + summary.replace("&", "&&"));
-        actions[1]->setVisible(connected());
-        actions[1]->setText("Disconnect displays");
-        actions[3]->setText("Quit");
+        QString status;
+        if (desktopLocked()) status = "Windows locked";
+        else if (busy()) status = connected() ? "Updating displays" : "Connecting";
+        else if (connected()) status = issues().isEmpty() ? "Connected" : "Connected with issues";
+        else status = local.peer.isEmpty() ? "Waiting for Mac" : "Mac available";
+        if (!local.peer.isEmpty()) status += "  ·  " + local.peer;
+        local.summary->setText(status);
+        local.stop->setVisible(connected() || busy());
+        local.stop->setText(connected() ? "Disconnect displays" : "Cancel connection");
+        auto tip = "Wireless Dock" + suffix + "\n" + status;
+        if (!connected() && !busy() && !d->status.isEmpty() && d->status != "Offline")
+            tip += "\n" + d->status.simplified();
+        local.tray.setToolTip(tip.left(127));
         return;
     }
+    d->local->tray.setToolTip("Wireless Dock" + suffix + "\n" + d->status.left(100));
     if (d->local->menu.actions().isEmpty()) {
         d->local->menu.addAction("Wireless Dock", this, &Panel::show);
         d->local->menu.addAction(QString(), this, &Panel::toggle);

@@ -65,7 +65,7 @@ SCDisplay* find_display(uint32_t id, std::string& error) {
 } // namespace
 
 struct Pipeline : std::enable_shared_from_this<Pipeline> {
-    Pipeline(Config c, Callbacks cb) : cfg(c), callbacks(std::move(cb)) {}
+    Pipeline(Config c, Callbacks cb) : cfg(c), callbacks(std::move(cb)), audioEnabled(c.audio) {}
     ~Pipeline() { if (latest) CVPixelBufferRelease(latest); }
 
     const Config cfg;
@@ -74,6 +74,7 @@ struct Pipeline : std::enable_shared_from_this<Pipeline> {
     dispatch_queue_t video_queue = serial_queue("dock.sck.video");
     dispatch_queue_t audio_queue = serial_queue("dock.sck.audio");
     std::atomic<bool> stopped{false}, failure{false};
+    std::atomic<bool> audioEnabled;
     std::atomic<uint64_t> captured{0}, skipped{0}, capture_us{0}, capture_samples{0}, audio_frames{0};
     std::vector<int16_t> pcm;
     CVPixelBufferRef latest = nullptr;
@@ -224,7 +225,7 @@ struct Pipeline : std::enable_shared_from_this<Pipeline> {
         auto p = pipe.lock();
         if (!p || p->stopped || p->failure || !sample || !CMSampleBufferIsValid(sample)) return;
         if (type == SCStreamOutputTypeScreen) p->video(sample);
-        if (type == SCStreamOutputTypeAudio && p->cfg.audio) p->audio(sample);
+        if (type == SCStreamOutputTypeAudio && p->audioEnabled) p->audio(sample);
     }
 }
 @end
@@ -240,6 +241,7 @@ struct Stream::Impl {
     SCStream* stream = nil;
     SCStreamConfiguration* configuration = nil;
     WDCaptureOutput* output = nil;
+    bool audioAttached = false;
 
     std::shared_ptr<Pipeline> current() const {
         std::lock_guard lock(guard);
@@ -283,11 +285,9 @@ struct Stream::Impl {
             settings.preservesAspectRatio = YES;
         }
         settings.capturesAudio = cfg.audio;
-        if (cfg.audio) {
-            settings.sampleRate = 48000;
-            settings.channelCount = 2;
-            settings.excludesCurrentProcessAudio = YES;
-        }
+        settings.sampleRate = 48000;
+        settings.channelCount = 2;
+        settings.excludesCurrentProcessAudio = YES;
         configuration = settings;
         output = [WDCaptureOutput new];
         output->pipe = p;
@@ -300,6 +300,7 @@ struct Stream::Impl {
             error = detail::sc_error("SCStream add output", err);
             return false;
         }
+        audioAttached = cfg.audio;
         auto done = dispatch_semaphore_create(0);
         __block NSError* result = nil;
         SCStream* started = stream;
@@ -333,10 +334,11 @@ struct Stream::Impl {
             [stream stopCaptureWithCompletionHandler:^(NSError*) { dispatch_semaphore_signal(done); }];
             detail::wait_for(done, 1);
             [stream removeStreamOutput:output type:SCStreamOutputTypeScreen error:nil];
-            if (p->cfg.audio) [stream removeStreamOutput:output type:SCStreamOutputTypeAudio error:nil];
+            if (audioAttached) [stream removeStreamOutput:output type:SCStreamOutputTypeAudio error:nil];
         }
         dispatch_sync(p->video_queue, ^{});
-        if (p->cfg.audio) dispatch_sync(p->audio_queue, ^{});
+        if (audioAttached) dispatch_sync(p->audio_queue, ^{});
+        audioAttached = false;
         p->encoder.finish();
         stream = nil;
         configuration = nil;
@@ -394,6 +396,30 @@ bool Stream::show_cursor(bool visible) {
         dispatch_semaphore_signal(done);
     }];
     return detail::wait_for(done, 1) && applied && !p->stopped;
+}
+
+bool Stream::set_audio(bool enabled) {
+    // Called on the same lifecycle queue as cursor changes and stop().
+    // Keep the output attached while muted. Stop capture at the source
+    // and close the callback gate before requesting the configuration.
+    auto p = impl_->current();
+    if (!p || p->stopped || !impl_->stream || (enabled && !p->callbacks.audio)) return false;
+    if (enabled && !impl_->audioAttached) {
+        if (![impl_->stream addStreamOutput:impl_->output type:SCStreamOutputTypeAudio
+                        sampleHandlerQueue:p->audio_queue error:nil]) return false;
+        impl_->audioAttached = true;
+    }
+    p->audioEnabled = false;
+    auto done = dispatch_semaphore_create(0);
+    __block bool applied = false;
+    impl_->configuration.capturesAudio = enabled;
+    [impl_->stream updateConfiguration:impl_->configuration completionHandler:^(NSError* error) {
+        applied = !error;
+        dispatch_semaphore_signal(done);
+    }];
+    if (!detail::wait_for(done, 2) || !applied || p->stopped) return false;
+    p->audioEnabled = enabled;
+    return true;
 }
 
 bool Stream::set_bitrate(uint32_t bps) {

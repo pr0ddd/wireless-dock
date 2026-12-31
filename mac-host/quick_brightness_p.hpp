@@ -8,15 +8,20 @@
 @interface WDBrightnessView : NSView
 @end
 
+@interface WDBrightnessSlider : NSSlider
+@property(nonatomic,readonly) BOOL trackingBrightness;
+- (void)beginAdjustment;
+- (void)endAdjustment;
+@end
+
 @interface WDBrightnessRow : WDBrightnessView
 @property(nonatomic,copy) NSString* role;
 @property(nonatomic,copy) NSString* screen;
-@property(nonatomic,strong) NSSlider* slider;
+@property(nonatomic,strong) WDBrightnessSlider* slider;
 @property(nonatomic,strong) NSTextField* value;
 @property(nonatomic,strong) NSTextField* name;
-@property(nonatomic) NSInteger confirmed;
-@property(nonatomic) BOOL pending;
-@property(nonatomic) NSUInteger revision;
+@property(nonatomic,strong) NSImageView* dim;
+@property(nonatomic,strong) NSImageView* bright;
 @end
 
 @interface WDBrightnessPopover : NSObject
@@ -34,7 +39,11 @@
 @property(nonatomic,assign) QAction* settingsAction;
 @property(nonatomic,assign) QAction* connectionAction;
 - (instancetype)initWithStatusItem:(BOOL)useItem;
+- (void)configureButton:(NSButton*)button;
+- (void)refreshButton:(NSButton*)button;
+- (void)activateForEvent:(NSEvent*)event;
+- (BOOL)more:(id)sender;
 - (void)refresh;
-- (void)present;
+- (BOOL)present;
 - (void)shutdown;
 @end

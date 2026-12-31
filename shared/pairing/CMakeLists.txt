@@ -11,10 +11,10 @@ find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 set(wd_root "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 if(NOT TARGET moonlight-common-c)
     set(BUILD_SHARED_LIBS OFF)
-    add_subdirectory("${wd_root}/moonlight-common-c" moonlight-common)
+    add_subdirectory("${wd_root}/third_party/moonlight-common-c" moonlight-common)
 endif()
 
-set(sunshine_src "${wd_root}/sunshine/src")
+set(sunshine_src "${wd_root}/third_party/sunshine/src")
 add_library(wd_pairing STATIC
     include/wd/pairing.hpp
     client.cpp

@@ -112,7 +112,7 @@ and the BT.709 matrix, corresponding to VUI values 1 / 13 / 1. The encoded
 video range is 16–235 for Y′ and 16–240 for Cb/Cr. The client should expand
 that range to RGB 0–255 exactly once with the BT.709 matrix. The
 [D3D11 video processor](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_video_processor_color_space)
-in `moonlight-qt/app/dock/d3d11.cpp` uses this conversion. The unverified AV1
+in `third_party/moonlight-qt/app/dock/d3d11.cpp` uses this conversion. The unverified AV1
 encoder path retains its original BT.709 transfer function.
 
 ### Synthetic color check
@@ -188,7 +188,7 @@ all six runs, with `vt_drops=0`. Live capture also retains the latest surface
 while a slot is unavailable. The `actual_mbps` column in each CSV reports the
 measured mean compressed bitrate, which can differ from the requested value.
 
-In the [original runs](results/original/), the same three patterns were
+In the [original runs](results/original/hevc-base.csv), the same three patterns were
 encoded without the speed preference or the bitrate burst limit. At
 60 / 120 / 60, the center averaged 112.9 FPS and 12.16 ms. After requesting
 `PrioritizeEncodingSpeedOverQuality` and a one-second `DataRateLimits` budget

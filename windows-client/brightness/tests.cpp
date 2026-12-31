@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "ddc.hpp"
+#include "../../shared/windows_display.hpp"
 #include <wd/monitor_brightness.hpp>
 #include <QCoreApplication>
 #include <QTimer>
@@ -7,6 +8,12 @@
 using namespace wd::ddc;
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    using wd::display::matchesScreen;
+    const QRect center{1920,0,1920,1080}, tv{5760,0,3840,2160};
+    if (!matchesScreen(center,1,center) || matchesScreen(center,1,tv)) return 15;
+    if (!matchesScreen({5760,0,1280,720},3,tv) || matchesScreen({5760,0,1280,720},1,tv)) return 16;
+    if (!matchesScreen({-2560,-20,1707,960},1.5,{-2560,-20,2560,1440})) return 17;
+    if (matchesScreen({},1,{}) || matchesScreen(center,1,center.translated(1,0))) return 18;
     const Level standard{0, 50, 100}, narrow{40, 45, 50}, offset{20, 70, 220};
     if (standard.percent() != 50 || narrow.percent() != 50 || offset.percent() != 25) return 1;
     if (standard.requested(Action::Adjust, 1) != 56 || standard.requested(Action::Adjust, -1) != 44) return 2;

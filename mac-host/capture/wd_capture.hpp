@@ -52,6 +52,7 @@ public:
     void stop();
     void request_idr();
     bool show_cursor(bool visible);
+    bool set_audio(bool enabled);
     bool set_bitrate(uint32_t bps);
     Stats stats() const;
 private:

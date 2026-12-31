@@ -104,11 +104,20 @@ Link::Link(const pairing::Identity& id,QObject* parent):QObject(parent){
         read();
     });
     connect(&socket,&QSslSocket::readyRead,this,&Link::read);
+    connect(&socket,&QSslSocket::encryptedBytesWritten,this,[this]{
+        if(drainLimit>=0) notifyWhenDrained(drainLimit);
+    });
     connect(&socket,&QSslSocket::disconnected,this,[this]{end("Disconnected");});
     connect(&socket,&QSslSocket::errorOccurred,this,[this]{end(socket.errorString());});
     arm(6000);
 }
 void Link::arm(int ms){ if(!ended) watchdog.start(ms); }
+void Link::notifyWhenDrained(qint64 limit){
+    if(ended) return;
+    if(pending()>limit){drainLimit=limit;return;}
+    drainLimit=-1;
+    emit drained();
+}
 QByteArray Link::fingerprint() const { return cert().digest(QCryptographicHash::Sha256).toHex(); }
 void Link::dial(QString host,quint16 port){ socket.connectToHostEncrypted(host,port); }
 void Link::accept(qintptr fd){
@@ -118,8 +127,16 @@ void Link::accept(qintptr fd){
 void Link::end(const QString& why,bool graceful){
     if(ended) return;
     ended=true;
+    gracefulClose=graceful;
     watchdog.stop();
-    if(graceful && socket.state()==QAbstractSocket::ConnectedState){
+    // A received command can close this link and pump the native run loop
+    // while removing displays. Do not schedule socket destruction until
+    // the outer read has returned from that callback.
+    if(!reading) closeSocket();
+    emit closed(why);
+}
+void Link::closeSocket(){
+    if(gracefulClose && socket.state()==QAbstractSocket::ConnectedState){
         connect(&socket,&QSslSocket::disconnected,this,&QObject::deleteLater);
         socket.disconnectFromHost();
         QTimer::singleShot(600,this,&QObject::deleteLater);
@@ -127,7 +144,6 @@ void Link::end(const QString& why,bool graceful){
         socket.abort();
         deleteLater();
     }
-    emit closed(why);
 }
 bool Link::send(int type,const QByteArray& payload,int track,quint64 pts,bool key){
     // Reject invalid caller indices before narrowing. Track 255 is a valid
@@ -165,5 +181,6 @@ void Link::read(){
         emit received(h,data);
     }
     reading=false;
+    if(ended) closeSocket();
 }
 }

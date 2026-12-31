@@ -4,10 +4,8 @@
 #include <QClipboard>
 #include <QBuffer>
 #include <QDir>
-#include <QDragEnterEvent>
 #include <QImageReader>
 #include <QMimeData>
-#include <QPainter>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -208,43 +206,5 @@ bool Exchange::receive(const QJsonObject& m){
     else download.start(15000);
     send(reply);
     return true;
-}
-DropShelf::DropShelf(Exchange& channel,QString destination)
-    :QWidget(nullptr,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::WindowDoesNotAcceptFocus),
-     exchange(channel),label("Drop files to "+destination){
-    setAttribute(Qt::WA_ShowWithoutActivating);setAttribute(Qt::WA_TranslucentBackground);
-    setAcceptDrops(true);resize(292,56);
-    fade.setSingleShot(true);connect(&fade,&QTimer::timeout,this,&QWidget::hide);
-}
-void DropShelf::updateDrag(bool dragging,QRect screen){
-    if(!exchange.available()){tracking=false;hide();return;}
-    if(!dragging || screen.isEmpty()){tracking=false;if(!fade.isActive()) hide();return;}
-    if(!tracking){tracking=true;dragStart=QCursor::pos();return;}
-    if(!isVisible() && (QCursor::pos()-dragStart).manhattanLength()<10) return;
-    if(!status.isEmpty()) {fade.stop();status.clear();update();}
-    move(screen.center().x()-width()/2,screen.top()+42);
-    if(!isVisible()) show();
-}
-void DropShelf::message(QString text,QRect screen){
-    if(screen.isEmpty()) return;
-    status=text;move(screen.center().x()-width()/2,screen.top()+42);show();update();fade.start(2200);
-}
-void DropShelf::paintEvent(QPaintEvent*){
-    QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-    p.setBrush(QColor("#102735"));p.setPen(QColor("#76dfff"));p.drawRoundedRect(rect().adjusted(1,1,-1,-1),14,14);
-    p.drawText(rect(),Qt::AlignCenter,status.isEmpty() ? label : status);
-}
-void DropShelf::dragEnterEvent(QDragEnterEvent* e){
-    if(exchange.available() && e->mimeData()->hasUrls() && e->possibleActions().testFlag(Qt::CopyAction)){
-        e->setDropAction(Qt::CopyAction);e->accept();
-    }
-}
-void DropShelf::dropEvent(QDropEvent* e){
-    if(!exchange.available() || !e->possibleActions().testFlag(Qt::CopyAction)) return;
-    QStringList paths;
-    for(const auto& u:e->mimeData()->urls()) if(u.isLocalFile() && u.host().isEmpty()) paths<<u.toLocalFile();
-    if(paths.isEmpty()) return;
-    e->setDropAction(Qt::CopyAction);e->accept();hide();
-    exchange.sendFiles(paths);
 }
 }

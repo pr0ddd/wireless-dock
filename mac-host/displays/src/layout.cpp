@@ -47,6 +47,34 @@ bool detail::sameMode(const DisplaySpec& a, const DisplaySpec& b) {
     return a.width == b.width && a.height == b.height && a.fps == b.fps && a.hidpi == b.hidpi;
 }
 
+// Input was validated as a complete desk. If a failed tile was the origin
+// or the only bridge, compact only the live geometry. Never edit the profile.
+void detail::arrangeSurvivors(std::vector<DisplaySpec>& screens) {
+    if (screens.empty()) return;
+    auto origin = std::find_if(screens.begin(), screens.end(), [](const auto& s) {
+        return s.x == 0 && s.y == 0;
+    });
+    if (origin != screens.end()) {
+        try { validateLayout(screens); return; }
+        catch (const std::runtime_error&) {} // removed bridge
+    } else origin = screens.begin();
+    std::vector<DisplaySpec*> ordered;
+    for (auto& s : screens) ordered.push_back(&s);
+    std::stable_sort(ordered.begin(), ordered.end(), [](const auto* a, const auto* b) {
+        return a->x < b->x;
+    });
+    int x = 0;
+    for (auto* s : ordered) {
+        s->x = x;
+        s->y = 0;
+        s->laptopWidth = s->laptopHeight = 0;
+        x += s->width;
+    }
+    const int offset = origin->x;
+    for (auto& s : screens) s.x -= offset;
+    validateLayout(screens);
+}
+
 void validateLayout(const std::vector<DisplaySpec>& specs) {
     if (specs.empty()) throw std::runtime_error("Empty display layout");
     std::set<std::uint32_t> serials;

@@ -24,7 +24,7 @@ struct ShowBrightness: AppIntent {
             throw CocoaError(.fileNoSuchFile)
         }
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
+        configuration.activates = false
         _ = try await NSWorkspace.shared.open([url], withApplicationAt: host, configuration: configuration)
         return .result()
     }

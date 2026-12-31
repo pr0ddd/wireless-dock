@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "panel_bridge.hpp"
+#include "display_roles.hpp"
+#include <QDateTime>
 #include <QUuid>
 
 namespace wd {
@@ -12,8 +14,6 @@ QJsonObject configuration(QJsonObject snapshot){
 }
 
 DesktopPanel::DesktopPanel(ui::Panel& p,PanelSend fn):panel(p),send(std::move(fn)){
-    pending.setSingleShot(true);
-    connect(&pending,&QTimer::timeout,this,&DesktopPanel::publish);
     connect(&panel,&ui::Panel::settingsChanged,this,&DesktopPanel::refresh);
     connect(&panel,&ui::Panel::devicesChanged,this,&DesktopPanel::refresh);
     connect(&panel,&ui::Panel::brightnessChanged,this,&DesktopPanel::refresh);
@@ -23,14 +23,29 @@ DesktopPanel::DesktopPanel(ui::Panel& p,PanelSend fn):panel(p),send(std::move(fn
     });
 }
 void DesktopPanel::available(bool connected){
-    pending.stop();
+    pending=false;
+    saving.clear();
     online=connected;
     previous={};
     revision.clear();
-    if(online) publish();
+    if(!online) return;
+    // The pinned settings channel already knows the host address. Consume
+    // the launch request once, even if the agent later changes networks.
+    const auto launch=startBy;
+    startBy=QDeadlineTimer();
+    if(!launch.hasExpired() && !panel.busy() && !panel.connected())
+        emit startRequested();
+    publish();
+}
+void DesktopPanel::setDesktopLocked(bool locked){
+    panel.setDesktopLocked(locked);
 }
 void DesktopPanel::refresh(){
-    if(online && !pending.isActive()) pending.start(40);
+    if(!online || pending) return;
+    pending=true;
+    QMetaObject::invokeMethod(this,[this]{
+        if(pending) publish();
+    },Qt::QueuedConnection);
 }
 QJsonObject DesktopPanel::snapshot(){
     const auto data=QJsonObject::fromVariantMap(panel.remoteSnapshot());
@@ -40,13 +55,16 @@ QJsonObject DesktopPanel::snapshot(){
         revision=tag();
     }
     QJsonObject state{{"op","state"},{"rev",revision},{"connected",panel.connected()},
-                      {"busy",panel.busy()},{"data",data}};
+                      {"busy",panel.busy()},{"locked",panel.desktopLocked()},{"data",data}};
+    if(panel.connected() && !panel.issues().isEmpty())
+        state["issues"]=QJsonObject::fromVariantMap(panel.issues());
     if(!panel.connected() && !panel.busy() && panel.status()!="Offline" && panel.pin().isEmpty())
         state["status"]=panel.status().left(200);
     return state;
 }
 void DesktopPanel::publish(){
-    if(online) send(snapshot());
+    pending=false;
+    if(online && saving.isEmpty()) send(snapshot());
 }
 void DesktopPanel::receive(const QJsonObject& message){
     if(!online) return;
@@ -65,13 +83,29 @@ void DesktopPanel::receive(const QJsonObject& message){
         snapshot();
         if(message["rev"].toString()!=revision)
             return reject("Settings changed on the PC. Discard edits to reload.");
-        if(panel.busy()) return reject("PC is connecting.");
+        if(panel.busy() || !saving.isEmpty()) return reject("PC is busy.");
         if(op=="connect"){
-            if(!panel.validation().isEmpty()) return reject(panel.validation());
+            if(!panel.desktopLocked() && !panel.validation().isEmpty()) return reject(panel.validation());
             if(!panel.connected()) emit startRequested();
+        }else if(op=="retry"){
+            if(!panel.connected()) return reject("Session ended");
+            if(panel.issues().isEmpty()) return reject("Already up to date");
+            emit retryRequested();
         }else if(op=="apply"){
             QString why;
             if(!panel.applyRemote(message["config"].toObject().toVariantMap(),why)) return reject(why);
+            // The profile is saved synchronously but the display update starts
+            // on the next event-loop turn. Include its busy state in the ACK.
+            saving=id;
+            QMetaObject::invokeMethod(this,[this,id]{
+                if(!online || saving!=id) return;
+                saving.clear();
+                pending=false;
+                auto state=snapshot();
+                state["id"]=id;
+                send(state);
+            },Qt::QueuedConnection);
+            return;
         }else if(op=="brightness"){
             const auto role=message["role"].toString();
             const int percent=message["value"].toInt(-1);
@@ -85,7 +119,11 @@ void DesktopPanel::receive(const QJsonObject& message){
     send(reply);
 }
 
-MacPanel::MacPanel(ui::Panel& p,PanelSend fn):panel(p),send(std::move(fn)){
+MacPanel::MacPanel(ui::Panel& p,PanelSend fn,std::chrono::milliseconds waitLimit):panel(p),send(std::move(fn)){
+    waitForPC.setSingleShot(true);
+    waitForPC.setTimerType(Qt::PreciseTimer);
+    waitForPC.setInterval(waitLimit);
+    connect(&waitForPC,&QTimer::timeout,this,[this]{stopWaiting("Connection request expired");});
     timeout.setSingleShot(true);
     connect(&timeout,&QTimer::timeout,this,[this]{
         requestId.clear();
@@ -94,6 +132,7 @@ MacPanel::MacPanel(ui::Panel& p,PanelSend fn):panel(p),send(std::move(fn)){
         reload();
     });
     connect(&panel,&ui::Panel::connectRequested,this,[this]{requestSession(true);});
+    connect(&panel,&ui::Panel::retryRequested,this,[this]{request("retry");});
     connect(&panel,&ui::Panel::disconnectRequested,this,[this]{requestSession(false);});
     connect(&panel,&ui::Panel::remoteReloadRequested,this,&MacPanel::reload);
     connect(&panel,&ui::Panel::remoteApplyRequested,this,[this](const QVariantMap& config){
@@ -105,21 +144,46 @@ MacPanel::MacPanel(ui::Panel& p,PanelSend fn):panel(p),send(std::move(fn)){
     });
     available(false);
 }
+void MacPanel::setTrustedPeers(const QStringList& peers){
+    const auto peer=peers.size()==1 ? peers.first() : QString();
+    if (peer==singlePeer) return;
+    if (waitForPC.isActive()) stopWaiting("Connection request cancelled");
+    singlePeer=peer;
+    panel.setCanQueueConnection(!singlePeer.isEmpty());
+}
+void MacPanel::stopWaiting(const QString& status){
+    waitForPC.stop();
+    waitUntil=0;
+    panel.setBusy(false);
+    panel.setStatus(status);
+}
 void MacPanel::available(bool connected){
     online=connected;
     timeout.stop();
     requestId.clear();
     revision.clear();
     panel.setRemoteAvailable(false);
+    panel.setDesktopLocked(false);
     panel.setConnected(false);
-    panel.setBusy(false);
+    panel.setBusy(waitForPC.isActive());
     panel.setStats({});
-    panel.setStatus(online ? "Loading settings…" : "Waiting for PC");
+    panel.setStatus(online ? "Loading settings…" : waitForPC.isActive() ? "Connecting when PC is ready…" : "Waiting for PC");
 }
-void MacPanel::requestSession(bool start){request(start ? "connect" : "disconnect");}
+void MacPanel::requestSession(bool start){
+    if (!start && waitForPC.isActive()) return stopWaiting("Connection request cancelled");
+    if (start && panel.canQueueConnection() && !panel.busy() && !panel.dirty() && !singlePeer.isEmpty()) {
+        waitUntil=QDateTime::currentMSecsSinceEpoch()+waitForPC.interval();
+        waitForPC.start();
+        panel.setBusy(true);
+        panel.setStatus("Connecting when PC is ready…");
+        return;
+    }
+    request(start ? "connect" : "disconnect");
+}
 void MacPanel::reload(){if(online) send({{"op","get"}});}
 void MacPanel::request(QString op,QJsonObject message){
-    if(!online || revision.isEmpty() || !requestId.isEmpty()) return;
+    const bool cancelStart = op=="disconnect" && pendingOp=="connect";
+    if(!online || revision.isEmpty() || (!requestId.isEmpty() && !cancelStart)) return;
     requestId=tag();
     pendingOp=op;
     message["op"]=op;
@@ -161,12 +225,19 @@ void MacPanel::receive(const QJsonObject& message){
     const auto rev=message["rev"].toString();
     const auto data=message["data"].toObject();
     if(rev.isEmpty() || rev.size()>40 || data.isEmpty()) return;
+    panel.setDesktopLocked(message["locked"].toBool());
     const bool saved=acknowledged && pendingOp=="apply";
     if(acknowledged){
         requestId.clear();
         timeout.stop();
     }
     const auto model=configuration(data);
+    const bool waiting=revision.isEmpty() && waitForPC.isActive();
+    const bool startOnArrival=waiting && QDateTime::currentMSecsSinceEpoch()<waitUntil;
+    if (waiting) {
+        waitForPC.stop();
+        waitUntil=0;
+    }
     // Keep an unsaved draft intact across brightness updates, link loss and
     // a concurrent edit on Windows. The revision is committed only on success.
     if(model!=previous || !panel.remoteLoaded() || saved){
@@ -186,8 +257,17 @@ void MacPanel::receive(const QJsonObject& message){
     panel.setConnected(playing);
     panel.setBusy(!requestId.isEmpty() || message["busy"].toBool());
     const auto status=message["status"].toString().left(200);
-    if(panel.busy()) panel.setStatus(!requestId.isEmpty() && pendingOp=="apply" ? "Applying…" : "Connecting…");
-    else if(playing) panel.setStatus("Connected");
+    QVariantMap issues;
+    const auto incoming=message["issues"].toObject();
+    if(playing) for(auto it=incoming.begin();it!=incoming.end();++it){
+        if((validDisplayRole(it.key()) || it.key()=="audio" || it.key()=="session") && it.value().isString())
+            issues.insert(it.key(),it.value().toString().left(200));
+    }
+    panel.setIssues(issues);
+    if(panel.desktopLocked() && requestId.isEmpty()){
+        panel.setStatus(!playing && panel.busy() ? "Waiting for Windows to unlock…" : "Windows locked");
+    }else if(panel.busy()) panel.setStatus(playing || (!requestId.isEmpty() && pendingOp=="apply") ? "Applying…" : "Connecting…");
+    else if(playing) panel.setStatus(issues.isEmpty()?QStringLiteral("Connected"):issues.first().toString());
     else panel.setStatus(!status.isEmpty()?status:("PC available"));
     if(!playing) panel.setStats({});
     const auto levels=data["brightness"].toObject();
@@ -196,6 +276,8 @@ void MacPanel::receive(const QJsonObject& message){
         const int percent=levels[role].toInt(-1);
         panel.setBrightness(role,percent>=0 && percent<=100 ? percent : -1);
     }
+    if (startOnArrival && !playing && !panel.busy() && !panel.dirty() &&
+        (panel.desktopLocked() || panel.validation().isEmpty())) requestSession(true);
     if(first) emit snapshotLoaded();
     if(acknowledged) emit accepted();
 }

@@ -23,43 +23,116 @@ alone cannot verify a handoff.
 
 ## Local implementation
 
-A request to [activate an app](https://developer.apple.com/documentation/appkit/nsapplication/activate%28%29)
-can be denied. Requiring global activation caused missed crossings. The
-host uses a borderless nonactivating panel and checks its key focus.
-It does not raise settings or show a banner. On the built-in display
-the host also requires the Accessibility motion filter. [Quartz cursor
-detachment](https://developer.apple.com/documentation/coregraphics/cgassociatemouseandmousecursorposition%28_%3A%29)
-must succeed. Test on a real Mac because foreground ownership can affect
-the result.
+An AppKit panel can own keyboard focus while another process remains
+frontmost. In build 40, all 19 observed handoffs logged an active application
+and a key window. A separate observer saw a different foreground process in
+all 1,014 samples. This matters because [Quartz pointer control](https://developer.apple.com/library/archive/documentation/GraphicsImaging/Conceptual/QuartzDisplayServicesConceptual/Articles/MouseCursor.html)
+requires foreground ownership.
 
-The host hides the pointer before moving it under the guard on the
-originating screen. On the built-in display the next workspace poll
-renews hiding after the local hover event, and the first motion renews it
-once more. Each successful hide is balanced at the return location.
-No show request occurs during the handoff.
-[Warping](https://developer.apple.com/documentation/coregraphics/cgwarpmousecursorposition%28_%3A%29)
-does not generate a move event. A separate local event with zero deltas
-and a process-specific tag tells the old hover target about the move.
-It is excluded from Windows input.
+The [focus panel](../mac-host/focus_panel.mm) uses a borderless activating
+panel on the original screen. It requests a transition from the previous
+application using [AppKit activation](https://developer.apple.com/documentation/appkit/nsrunningapplication/activate%28from:options:%29).
+A request can be declined. Key and activation notifications drive the
+handoff. The host checks both AppKit state and the actual frontmost process
+before acquiring the [relative pointer](../mac-host/relative_pointer.hpp).
+On focus loss it releases the pointer. An intentional return yields to the
+previous application if the host still owns the foreground.
 
-The regression case starts at the left edge of a 1512-point laptop.
-A known displacement of 1511 points followed by a six-point movement
-left can arrive as +1505. The host recovers −6. It examines up to four
-nonzero samples after a large relocation and compensates once, only when
-the residual length is less than one third of the known displacement.
-This bounded heuristic preserves queued small movements and ignores
-relocations shorter than 64 points. A genuine swipe very close to the
-known displacement during that short interval remains ambiguous.
+On a multi-display desktop an open settings window can be selected as
+the key window during activation, even when the control panel was just
+ordered in front. While borrowing another app's focus, the host excludes
+the background editor from key-window selection using Qt's
+`WindowDoesNotAcceptFocus`. On return, pointer and button handling
+end immediately. The transparent panel stops accepting pointer events.
+It leaves the window list when AppKit reports deactivation, then the
+editor's original focus policy is restored. Calling
+[orderOut](https://developer.apple.com/documentation/appkit/nswindow/orderout%28_%3A%29)
+earlier promotes the window behind the panel while the host is still
+active. A previously hidden editor stays hidden.
 
-A streamed origin uses ScreenCaptureKit cursor exclusion instead of a
-relocation. The stream configuration acknowledgment does not guarantee
+When the paired PC allows input, a movement-only
+[session event filter](../mac-host/pointer_capture.hpp) checks the proposed
+location before AppKit delivers a hover event to the underlying window.
+The outside four points include the observed resize hit area. The filter
+only claims outward motion across an enabled Windows boundary. Inside that
+band a mostly tangential movement stays on the Mac until it reaches the
+last pixel. Clicks, drags and movement away from the boundary pass through.
+AppKit activation runs after the filter returns. A move of less than one
+point can cross the last pixel while the corresponding raw component
+rounds to zero. The router checks the preceding cell for that case and
+accepts a one-cell overshoot only next to the previous display in empty space.
+
+[AppKit movement notifications](../shared/input/pointer_observer.mm)
+support local routing, drag handling and the fallback path. The router reads the current position in
+desktop points. It floors both components before looking up the containing
+screen. A motion event also supplies the direction when the cursor is
+already against the edge and its coordinate no longer changes. A button
+release or drag updates the reference point without crossing the edge.
+For example, 3635.984375 belongs to a screen ending just before 3636.
+Rounding it to 3636 used to skip the crossing to an adjacent Windows
+display. The regression test covers every row of that edge in both
+directions.
+
+Entry pairs a single hide with mouse disassociation. The pointer remains
+at its initial position throughout remote control. Relative motion drives
+only the Windows position. There is no local warp, synthesized hover or
+delta correction on entry. The app records the largest local displacement
+during the handoff. This value and the ownership flags are diagnostics.
+They do not prove physical visibility.
+
+Entering Windows via a MacBook side shortcut does not reserve the
+entire return edge. Where two displays touch, the pointer goes to the
+neighbor in the layout. With the MacBook below the center monitor,
+moving right from the left Windows display leads to the center.
+
+On return the router keeps the exact position while waiting for Windows
+to release the pointer. Reversing the gesture can still re-enter Windows.
+After release the pointer lands at least 12 points inside the destination
+along the crossing axis, clear of the window resize area. The other
+coordinate and any longer movement are preserved.
+
+A streamed origin also uses ScreenCaptureKit cursor exclusion. The stream configuration acknowledgment does not guarantee
 that the PC has displayed the next frame.
+
+## Ownership and input order
+
+The [handoff state machine](../shared/pointer_handoff.cpp) owns the route
+and assigns a new turn to each entry. The [Mac adapter](../mac-host/pointer_controller.mm)
+applies the requested actions. A streamed origin waits for cursor exclusion.
+The Mac secures local focus concurrently. Both must succeed before the Mac requests Windows control. During
+these steps the module coalesces consecutive motion samples and records
+the position of each button, wheel and keyboard event. The pending queue
+has room for 256 events. Overflow cancels the turn. Cancellation drops
+the entire queue so old clicks cannot reach a later session.
+
+The [Windows pointer](../windows-client/native_pointer.hpp) checks the
+target pixel and the system cursor's visibility before the receiver
+acknowledges entry. The receiver checks at increasing intervals for up to 40 ms if Windows has not finished the move. Only an acknowledgment for
+the current turn releases buffered input. A button press at an already
+verified position needs no second movement.
+
+Normal return releases the pressed keys and buttons. If the Windows
+pointer still matches the last injected position, the agent looks for
+an exposed part of a full-screen stream that it owns. The reply carries
+the parking result. A delayed cursor update gets up to three further checks,
+spaced 4, 8 and 12 ms apart, without moving the Windows pointer again.
+Without an owned stream, or if someone moved the
+PC mouse independently, the native Windows cursor stays where it is.
+An emergency exit always restores Mac control immediately.
+
+When a user turns back before Windows finishes parking, the Mac can
+start another turn while keeping the local capture. Once capture has
+ended, a new turn waits for AppKit to finish transferring focus.
+The next local movement uses the actual pointer position after release.
+The [Windows receiver](../windows-client/receiver_turn.hpp) verifies both
+the turn number and a local generation for pending callbacks. A new
+transport resets the sequence. A layout refresh preserves it.
 
 ## Verification
 
 Run the standard tests, the [background launch and signed handoff
 checks](../BUILD_MACOS.md#build-test-and-package). The signed check
-reuses the panel for three crossings. It compares visible controls to
+reuses the panel at three heights on both sides. It compares visible controls to
 samples from the hidden pointer location. Movement replay exercises the
 panel's delta handling in isolation. It does not involve the PC.
 Check the [handoff](../ARCHITECTURE.md#pointer-handoff) from both the laptop and a
@@ -70,8 +143,9 @@ following on the physical displays.
 - Only the Windows pointer moves during Windows control. The Dock and
   the settings window stay inactive.
 - A click hits the visible Windows target. Option + Tab and Command +
-  Shift + Left or Right can recover a window behind a stream.
-- The return reaches the originating edge at the corresponding height.
+  Shift + Return bring a window behind a stream to the selected display.
+  Command + Shift + Left or Right still move by one Windows monitor.
+- The return follows the layout at the corresponding height.
   The Windows pointer disappears when a view-only stream is available.
 - Control + Option + Esc immediately releases input. Test focus loss and
   a disconnect separately.

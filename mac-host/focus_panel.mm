@@ -1,34 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "focus_panel.hpp"
 #include "pointer_capture.hpp"
-#include "../shared/workspace.hpp"
+#include "relative_pointer.hpp"
+#include "../shared/pointer_layout.hpp"
 #include <QElapsedTimer>
-#include <QHash>
-#include <QSet>
-#include <QCursor>
+#include <QObject>
+#include <QPointer>
+#include <QWindow>
+#include <unistd.h>
+#include "windows_input.hpp"
+#include "../shared/input/desk_controls.hpp"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
-// A nonactivating panel can own key focus while the user's Mac app
-// remains frontmost. It has no visible controls or window decoration.
 @interface WDControlSurface : NSView
 @property(strong) NSCursor* blank;
+@property BOOL guarding;
 @end
 @implementation WDControlSurface
 - (BOOL)acceptsFirstResponder {return YES;}
 - (BOOL)needsPanelToBecomeKey {return YES;}
 - (BOOL)acceptsFirstMouse:(NSEvent*)e {return YES;}
-- (void)resetCursorRects {[self addCursorRect:self.bounds cursor:self.blank];}
-- (void)cursorUpdate:(NSEvent*)event {[self.blank set];}
+- (void)resetCursorRects {if(self.guarding) [self addCursorRect:self.bounds cursor:self.blank];}
+- (void)cursorUpdate:(NSEvent*)event {if(self.guarding) [self.blank set];}
 @end
 
 @interface WDControlPanel : NSPanel
 @property(copy) BOOL (^forwardEvent)(NSEvent*);
+@property(copy) void (^gainedFocus)(void);
 @property(copy) void (^lostFocus)(void);
 @end
 @implementation WDControlPanel
 - (BOOL)canBecomeKeyWindow {return YES;}
-- (BOOL)canBecomeMainWindow {return NO;}
+- (BOOL)canBecomeMainWindow {return YES;}
+- (void)becomeKeyWindow {
+    [super becomeKeyWindow];
+    if(self.gainedFocus) self.gainedFocus();
+}
 - (void)resignKeyWindow {
     [super resignKeyWindow];
     if(self.lostFocus) self.lostFocus();
@@ -45,107 +53,133 @@
 @end
 
 namespace wd {
+QPointF desktopPointer(){
+    const auto p = NSEvent.mouseLocation;
+    return {p.x, NSMaxY(NSScreen.screens.firstObject.frame) - p.y};
+}
 namespace {
-int virtualKey(unsigned code,const QVariantMap& options){
-    auto modifier=[&](const QString& name){
-        constexpr int codes[]={0x11,0x12,0x5b};
-        return codes[std::clamp(options[name].toInt(),0,2)];
-    };
-    static constexpr int positions[]={
-        'A','S','D','F','H','G','Z','X','C','V',0, 'B','Q','W','E','R',
-        'Y','T','1','2','3','4','6','5',0xbb,'9','7',0xbd,'8','0',0xdd,'O',
-        'U',0xdb,'I','P',0x0d,'L','J',0xde,'K',0xba,0xdc,0xbc,0xbf,'N','M',0xbe,
-        9,32,0xc0,8,0,27
-    };
-    if(code<std::size(positions)) return positions[code];
-    static constexpr unsigned fn[]={kVK_F1,kVK_F2,kVK_F3,kVK_F4,kVK_F5,kVK_F6,kVK_F7,kVK_F8,kVK_F9,
-        kVK_F10,kVK_F11,kVK_F12,kVK_F13,kVK_F14,kVK_F15,kVK_F16,kVK_F17,kVK_F18,kVK_F19,kVK_F20};
-    for(unsigned i=0;i<std::size(fn);++i) if(fn[i]==code) return 0x70+i;
-    switch(code){
-    case kVK_Command:case 54:return modifier("cmd");
-    case kVK_Option:case kVK_RightOption:return modifier("option");
-    case kVK_Control:case kVK_RightControl:return modifier("ctrl");
-    case kVK_Shift:case kVK_RightShift:return 16;
-    case kVK_ANSI_KeypadEnter:return 13;
-    case kVK_Home:return 36;case kVK_End:return 35;
-    case kVK_PageUp:return 33;case kVK_PageDown:return 34;
-    case kVK_LeftArrow:return 37;case kVK_UpArrow:return 38;
-    case kVK_RightArrow:return 39;case kVK_DownArrow:return 40;
-    case kVK_Help:return 45;case kVK_ForwardDelete:return 46;
-    case kVK_ANSI_KeypadMultiply:return 106;case kVK_ANSI_KeypadPlus:return 107;
-    case kVK_ANSI_KeypadMinus:return 109;case kVK_ANSI_KeypadDecimal:return 110;
-    case kVK_ANSI_KeypadDivide:return 111;
-    case kVK_ANSI_Keypad0:return 96;case kVK_ANSI_Keypad1:return 97;
-    case kVK_ANSI_Keypad2:return 98;case kVK_ANSI_Keypad3:return 99;
-    case kVK_ANSI_Keypad4:return 100;case kVK_ANSI_Keypad5:return 101;
-    case kVK_ANSI_Keypad6:return 102;case kVK_ANSI_Keypad7:return 103;
-    case kVK_ANSI_Keypad8:return 104;case kVK_ANSI_Keypad9:return 105;
-    default:return 0;
+WindowsInput::Pan panPhase(NSEvent* event) {
+    using Pan = WindowsInput::Pan;
+    if (event.momentumPhase & (NSEventPhaseEnded|NSEventPhaseCancelled)) return Pan::MomentumEnd;
+    if (event.momentumPhase!=NSEventPhaseNone) return Pan::Momentum;
+    const auto phase = event.phase;
+    if (phase & (NSEventPhaseCancelled|NSEventPhaseMayBegin)) return Pan::Cancelled;
+    if (phase & NSEventPhaseEnded) return Pan::Ended;
+    if (phase & NSEventPhaseBegan) return Pan::Began;
+    if (phase & (NSEventPhaseChanged|NSEventPhaseStationary)) return Pan::Changed;
+    return event.hasPreciseScrollingDeltas ? Pan::Changed : Pan::None;
+}
+struct QuartzPointer {
+    bool hide() { return CGDisplayHideCursor(kCGNullDirectDisplay)==kCGErrorSuccess; }
+    void show() { CGDisplayShowCursor(kCGNullDirectDisplay); }
+    bool associate(bool enabled) {
+        return CGAssociateMouseAndMouseCursorPosition(enabled)==kCGErrorSuccess;
     }
+    void land(QPoint p) { CGWarpMouseCursorPosition(CGPointMake(p.x(),p.y())); }
+};
+bool ownsDesktop() {
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==getpid();
 }
 }
-struct FocusPanel::Impl {
+struct FocusPanel::Impl : QObject {
     FocusPanel& owner;
     WDControlPanel* panel;
     NSRunningApplication* previousApp;
+    QPointer<QWindow> backgroundEditor;
     WDControlSurface* surface;
-    QHash<unsigned,int> pressed;
-    QSet<unsigned> equivalents;
+    WindowsInput input;
     QElapsedTimer escape;
     PointerCapture capture;
-    bool opened=false,relative=false,restoreCoalescing=false;
-    bool awaitingHover=false,firstMotion=false;
-    int hides=0;
-    CGDirectDisplayID display=0;
+    RelativePointer<QuartzPointer> mouse;
+    bool opened=false,returningFocus=false,restoreCoalescing=false;
     QRect frame;
-    desk::WarpDelta warp;
-    void conceal(){
-        [surface.blank set];
-        // Never show the arrow in the middle of a handoff. Quartz counts
-        // successful hides. Unwind them only at the return location.
-        if(CGDisplayHideCursor(display)==kCGErrorSuccess) ++hides;
+    id activated=nil, deactivated=nil, switched=nil;
+    PointerFocus focus() const { return {bool(panel.isKeyWindow),bool(NSApp.isActive),ownsDesktop()}; }
+    void ready() {
+        if(opened && owner.ready) owner.ready();
+    }
+    void lost() {
+        if(opened && mouse.active() && owner.leave) owner.leave();
+    }
+    void dismiss() {
+        previousApp=nil;
+        [panel orderOut:nil];
+        if(backgroundEditor) backgroundEditor->setFlag(Qt::WindowDoesNotAcceptFocus,false);
+        backgroundEditor.clear();
+        if(std::exchange(returningFocus,false) && owner.released) owner.released();
+    }
+    void takeFocus(QWindow* editor) {
+        NSRunningApplication* front=NSWorkspace.sharedWorkspace.frontmostApplication;
+        previousApp=front.processIdentifier==getpid() ? nil : front;
+        if(previousApp && editor && editor->isVisible() && editor->visibility()!=QWindow::Minimized &&
+           !editor->flags().testFlag(Qt::WindowDoesNotAcceptFocus)){
+            backgroundEditor=editor;
+            editor->setFlag(Qt::WindowDoesNotAcceptFocus,true);
+        }
+        panel.ignoresMouseEvents=NO;
+        panel.alphaValue=1;
+        [panel makeKeyAndOrderFront:nil];
+        [panel makeMainWindow];
+        if(!previousApp || ownsDesktop()) return;
+        if(@available(macOS 14,*))
+            [NSRunningApplication.currentApplication activateFromApplication:previousApp options:0];
+        else
+            [NSRunningApplication.currentApplication activateWithOptions:0];
+    }
+    void returnFocus(bool returning) {
+        if(!previousApp || !returning) return dismiss();
+        // Ordering out the key panel before AppKit deactivates promotes the settings window.
+        if(!previousApp.isTerminated){
+            if(@available(macOS 14,*)){
+                [NSApp yieldActivationToApplication:previousApp];
+                if([previousApp activateFromApplication:NSRunningApplication.currentApplication options:0]) return;
+            }else if([previousApp activateWithOptions:0]) return;
+        }
+        [NSApp deactivate];
     }
     void moved(QPointF d,bool drag){
         if(!opened || !owner.motion) return;
-        const auto step=warp.physical(d);
-        if(firstMotion && !step.isNull()){
-            firstMotion=false;
-            conceal();
-        }
-        owner.motion(step,drag);
+        if(mouse.active()) mouse.observe(QPointF::fromCGPoint(NSEvent.mouseLocation));
+        owner.motion(d,drag);
     }
     void releasePointer(std::optional<QPoint> landing={}){
+        returningFocus=true;
+        if(activated) [NSNotificationCenter.defaultCenter removeObserver:activated];
+        if(switched) [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:switched];
+        activated=switched=nil;
         capture.stop();
-        warp.reset();
-        awaitingHover=firstMotion=false;
-        // Land while the control panel still owns the hidden cursor.
-        if(relative){CGAssociateMouseAndMouseCursorPosition(true);relative=false;}
-        if(landing){
-            CGWarpMouseCursorPosition(CGPointMake(landing->x(),landing->y()));
-            CGAssociateMouseAndMouseCursorPosition(true);
-        }
-        while(hides>0){CGDisplayShowCursor(display);--hides;}
-        if(previousApp && !previousApp.isTerminated && NSApp.isActive && panel.isKeyWindow){
-            if(@available(macOS 14,*)){
-                [NSApp yieldActivationToApplication:previousApp];
-                [previousApp activateFromApplication:NSRunningApplication.currentApplication options:0];
-            }else [previousApp activateWithOptions:0];
-        }
-        previousApp=nil;
-        [panel orderOut:nil];
+        surface.guarding=NO;
+        const bool returning=ownsDesktop() && panel.isKeyWindow;
+        panel.ignoresMouseEvents=YES;
+        panel.alphaValue=0;
+        mouse.release(returning ? landing : std::nullopt);
         if(restoreCoalescing){NSEvent.mouseCoalescingEnabled=YES;restoreCoalescing=false;}
+        returnFocus(returning);
+    }
+    void deliver(const WindowsInput::Messages& messages){
+        for(const auto& message:messages){
+            if(!opened || !owner.input) return;
+            owner.input(message);
+        }
     }
     explicit Impl(FocusPanel& p):owner(p){
+        capture.shortcut=[this](CGEventType type,CGEventRef event){
+            if(!opened || !mouse.active() || !panel.isKeyWindow) return false;
+            WindowsInput::Messages messages;
+            const auto handled=input.shortcut(type,event,owner.options,messages);
+            deliver(messages);
+            return handled;
+        };
         capture.move=[this](QPointF delta,bool drag){
             moved(delta,drag);
         };
         capture.cancel=[this]{if(opened && owner.leave) owner.leave();};
         panel=[[WDControlPanel alloc] initWithContentRect:NSMakeRect(0,0,400,200)
-            styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+            styleMask:NSWindowStyleMaskBorderless
             backing:NSBackingStoreBuffered defer:NO];
         panel.releasedWhenClosed=NO;
         panel.hidesOnDeactivate=NO;
-        panel.floatingPanel=YES;
+        panel.floatingPanel=NO;
         panel.animationBehavior=NSWindowAnimationBehaviorNone;
         panel.becomesKeyOnlyIfNeeded=NO;
         panel.acceptsMouseMovedEvents=YES;
@@ -157,21 +191,38 @@ struct FocusPanel::Impl {
         panel.opaque=NO;panel.hasShadow=NO;
         panel.backgroundColor=[NSColor colorWithWhite:0 alpha:0.01];
         surface=[[WDControlSurface alloc] initWithFrame:panel.contentView.bounds];
+        surface.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
         NSImage* clear=[NSImage imageWithSize:NSMakeSize(16,16) flipped:NO drawingHandler:^BOOL(NSRect rect){
             [NSColor.clearColor setFill];NSRectFillUsingOperation(rect,NSCompositingOperationCopy);return YES;
         }];
         surface.blank=[[NSCursor alloc] initWithImage:clear hotSpot:NSZeroPoint];
+        const auto tracking=NSTrackingCursorUpdate|NSTrackingActiveInKeyWindow|
+                            NSTrackingInVisibleRect|NSTrackingEnabledDuringMouseDrag;
+        [surface addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:tracking
+                                                               owner:surface userInfo:nil]];
         panel.contentView=surface;
         panel.forwardEvent=^BOOL(NSEvent* e){return opened && handle(e);};
-        panel.lostFocus=^{if(opened && relative && owner.leave) owner.leave();};
+        panel.gainedFocus=^{ready();};
+        panel.lostFocus=^{lost();};
+        deactivated=[NSNotificationCenter.defaultCenter
+            addObserverForName:NSApplicationDidResignActiveNotification object:NSApp queue:nil
+            usingBlock:^(NSNotification*){
+                if(opened) lost();
+                else if(returningFocus) dismiss();
+            }];
     }
-    ~Impl(){opened=false;panel.forwardEvent=nil;panel.lostFocus=nil;releasePointer();}
+    ~Impl(){
+        [NSNotificationCenter.defaultCenter removeObserver:deactivated];
+        panel.forwardEvent=nil;panel.gainedFocus=nil;panel.lostFocus=nil;
+        if(std::exchange(opened,false)) releasePointer();
+        dismiss();
+    }
     bool handle(NSEvent* e){
+        WindowsInput::Messages messages;
         switch(e.type){
         case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:case NSEventTypeOtherMouseDragged:
-            if(PointerCapture::localMove(e.CGEvent)) [surface.blank set];
-            else if(!capture.active()) moved({e.deltaX,e.deltaY},e.type!=NSEventTypeMouseMoved);
+            if(!capture.active()) moved({e.deltaX,e.deltaY},e.type!=NSEventTypeMouseMoved);
             return true;
         case NSEventTypeLeftMouseDown:case NSEventTypeLeftMouseUp:
         case NSEventTypeRightMouseDown:case NSEventTypeRightMouseUp:
@@ -179,62 +230,37 @@ struct FocusPanel::Impl {
             const bool down=e.type==NSEventTypeLeftMouseDown || e.type==NSEventTypeRightMouseDown ||
                             e.type==NSEventTypeOtherMouseDown;
             if(down && !panel.isKeyWindow) [panel makeKeyWindow];
-            if(e.buttonNumber<=4) owner.input({{"op","button"},{"button",int(e.buttonNumber)},{"down",down}});
+            input.pointer(messages);
+            if(e.buttonNumber<=4) messages.append(QJsonObject{{"op","button"},{"button",int(e.buttonNumber)},{"down",down}});
+            deliver(messages);
             return true;
         }
-        case NSEventTypeScrollWheel:{
-            double scale=(e.hasPreciseScrollingDeltas?3.:120.)*(owner.options["scroll"].toBool()?-1:1);
-            owner.input({{"op","wheel"},{"vertical",qRound(e.scrollingDeltaY*scale)},
-                         {"horizontal",-qRound(e.scrollingDeltaX*scale)}});
+        case NSEventTypeScrollWheel:
+            input.scroll({e.scrollingDeltaX,e.scrollingDeltaY},e.hasPreciseScrollingDeltas,e.timestamp,
+                         owner.options,messages,panPhase(e));
+            deliver(messages);
             return true;
-        }
         case NSEventTypeMagnify:
-            if(!pressed.values().contains(0x11)){
-                owner.input({{"op","key"},{"vk",0x11},{"down",true}});
-                owner.input({{"op","wheel"},{"vertical",qRound(e.magnification*1200)}});
-                owner.input({{"op","key"},{"vk",0x11},{"down",false}});
-            }
+            input.magnify(e.magnification,messages);
+            deliver(messages);
             return true;
         case NSEventTypeKeyDown:case NSEventTypeKeyUp:case NSEventTypeFlagsChanged:{
             if(!panel.isKeyWindow) return false;
-            const auto code=e.keyCode;
-            bool down=e.type==NSEventTypeKeyDown;
-            if(e.type==NSEventTypeFlagsChanged){
-                NSEventModifierFlags flag=0;
-                switch(code){
-                case kVK_Command:case 54:flag=NSEventModifierFlagCommand;break;
-                case kVK_Control:case kVK_RightControl:flag=NSEventModifierFlagControl;break;
-                case kVK_Shift:case kVK_RightShift:flag=NSEventModifierFlagShift;break;
-                case kVK_Option:case kVK_RightOption:flag=NSEventModifierFlagOption;break;
-                default:return false;
-                }
-                down=(e.modifierFlags&flag) && !pressed.contains(code);
-                // AppKit sometimes consumes key-up for Command equivalents.
-                // Do not leave an arrow held on Windows after a window move.
-                if(flag==NSEventModifierFlagCommand && !(e.modifierFlags&flag)){
-                    const auto pending=equivalents;
-                    equivalents.clear();
-                    for(auto key:pending){
-                        const int vk=pressed.take(key);
-                        if(vk && !pressed.values().contains(vk))
-                            owner.input({{"op","key"},{"vk",vk},{"down",false}});
-                    }
-                }
-            }
-            if(down && code==kVK_Escape && !e.isARepeat){
+            if(e.type==NSEventTypeKeyDown && e.keyCode==kVK_Escape && !e.isARepeat){
                 const auto combo=NSEventModifierFlagControl|NSEventModifierFlagOption;
                 if((e.modifierFlags&combo)==combo || (escape.isValid() && escape.elapsed()<400)){
                     owner.leave();return true;
                 }
                 escape.start();
             }
-            const auto vk=down ? virtualKey(code,owner.options) : pressed.take(code);
-            if(!vk) return true;
-            if(e.type==NSEventTypeKeyDown && (e.modifierFlags&NSEventModifierFlagCommand)) equivalents.insert(code);
-            if(!down) equivalents.remove(code);
-            if(down) pressed.insert(code,vk);
-            if(down || !pressed.values().contains(vk)) owner.input({{"op","key"},{"vk",vk},{"down",down}});
-            return true;
+            const auto type=e.type==NSEventTypeKeyDown ? kCGEventKeyDown :
+                            e.type==NSEventTypeKeyUp ? kCGEventKeyUp : kCGEventFlagsChanged;
+            const auto handled=input.keyboard({type,e.keyCode,e.modifierFlags,
+                                                type==kCGEventKeyDown && e.isARepeat,e.timestamp},
+                                               owner.options,messages);
+            if(handled && type==kCGEventFlagsChanged && NSEvent.pressedMouseButtons) input.pointer(messages);
+            deliver(messages);
+            return handled;
         }
         default:return false;
         }
@@ -242,84 +268,66 @@ struct FocusPanel::Impl {
 };
 
 FocusPanel::FocusPanel():d(std::make_unique<Impl>(*this)){}
-FocusPanel::~FocusPanel()=default;
-void FocusPanel::show(QRect where){
+FocusPanel::~FocusPanel(){released={};d.reset();}
+void FocusPanel::show(QRect where,QWindow* editor){
+    if(d->opened || d->returningFocus) return;
     const auto top=NSMaxY(NSScreen.screens.firstObject.frame);
-    d->previousApp=NSApp.isActive ? nil : NSWorkspace.sharedWorkspace.frontmostApplication;
-    [d->panel setFrame:NSMakeRect(where.left(),top-where.y()-where.height(),where.width(),where.height()) display:NO];
-    d->display=[d->panel.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-    if(!d->display) d->display=CGMainDisplayID();
-    // Cover the source edge before taking the mouse away from the Dock.
-    // The panel is ordered out synchronously on loss of control.
-    d->panel.level=CGDisplayIsBuiltin(d->display) ? NSScreenSaverWindowLevel : NSPopUpMenuWindowLevel;
-    [d->surface.blank set];
-    [d->panel makeFirstResponder:d->surface];
-    [d->panel orderFrontRegardless];
-    [d->panel makeKeyWindow];
-    [d->panel displayIfNeeded];
     d->frame=where;
+    [d->panel setFrame:NSMakeRect(where.left(),top-where.y()-where.height(),where.width(),where.height()) display:NO];
+    d->panel.level=NSPopUpMenuWindowLevel;
+    d->surface.guarding=YES;
+    [d->panel invalidateCursorRectsForView:d->surface];
+    [d->panel makeFirstResponder:d->surface];
     d->restoreCoalescing=NSEvent.isMouseCoalescingEnabled;
     if(d->restoreCoalescing) NSEvent.mouseCoalescingEnabled=NO;
     d->opened=true;
-    d->capture.start();
-}
-QPoint FocusPanel::guardPoint(QRect r,bool dockBelow){
-    return dockBelow ? QPoint(r.right()-7,r.center().y()) : QPoint(r.center().x(),r.bottom()-7);
+    d->capture.start(desk::languageKey(options)!=0);
+    QPointer<Impl> state=d.get();
+    d->activated=[NSNotificationCenter.defaultCenter
+        addObserverForName:NSApplicationDidBecomeActiveNotification object:NSApp queue:nil
+        usingBlock:^(NSNotification*){
+            if(!state || !state->opened) return;
+            if(!state->panel.isKeyWindow && !NSApp.keyWindow && !NSApp.modalWindow)
+                [state->panel makeKeyWindow];
+            state->ready();
+        }];
+    d->switched=[NSWorkspace.sharedWorkspace.notificationCenter
+        addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:NSOperationQueue.mainQueue
+        usingBlock:^(NSNotification* note){
+            if(!state) return;
+            NSRunningApplication* app=note.userInfo[NSWorkspaceApplicationKey];
+            if(app.processIdentifier==getpid()) state->ready();
+            else if(!ownsDesktop()) state->lost();
+        }];
+    d->takeFocus(editor);
 }
 bool FocusPanel::acquire(){
-    if(!d->opened || !d->panel.isKeyWindow) return false;
-    if(d->relative){
-        // Returning from the local hover event can restore a system cursor.
-        // Renew the hide before enabling Windows, even for a stationary hand.
-        if(d->awaitingHover){
-            d->awaitingHover=false;
-            d->conceal();
-            d->firstMotion=true;
-        }
-        return d->hides>0;
-    }
-    if(CGAssociateMouseAndMouseCursorPosition(false)!=kCGErrorSuccess) return false;
-    d->relative=true;
-    d->conceal();
-    if(!d->hides){
+    if(!d->opened) return false;
+    const auto focus=d->focus();
+    if(!focus.ownsInput()) return false;
+    if(d->mouse.active()) return true;
+    const auto point=QPointF::fromCGPoint(NSEvent.mouseLocation);
+    if(!d->frame.contains(desk::containingPoint(desktopPointer())) || !d->mouse.acquire(focus,point)){
         if(leave) leave();
         return false;
     }
-    auto hover=QCursor::pos();
-    if(CGDisplayIsBuiltin(d->display)){
-        // Keep the tip on an exposed edge of the source panel, outside
-        // Dock hover. Keep this location separate from the remote pointer.
-        const auto screen=d->panel.screen;
-        const bool dockAtBottom=NSMinY(screen.visibleFrame)>NSMinY(screen.frame);
-        const auto target=guardPoint(d->frame,dockAtBottom);
-        if(CGWarpMouseCursorPosition(CGPointMake(target.x(),target.y()))!=kCGErrorSuccess){
-            if(leave) leave();
-            return false;
-        }
-        d->warp.reset(target-hover);
-        hover=target;
-        d->awaitingHover=true;
-    }
-    if(d->capture.active() && !PointerCapture::postLocalMove(hover)){
-        if(leave) leave();
-        return false;
-    }
-    // On the built-in screen, let AppKit dispatch the local move before
-    // the next workspace poll completes ownership. Motion is already buffered.
-    return !d->awaitingHover;
+    [d->surface.blank set];
+    return true;
 }
 #ifdef WD_HANDOFF_CHECK
 void FocusPanel::replayMotion(QPointF step){d->moved(step,false);}
 #endif
 void FocusPanel::hide(std::optional<QPoint> landing){
-    d->opened=false;
+    if(!std::exchange(d->opened,false)) return;
     d->releasePointer(landing);
-    [NSCursor.arrowCursor set];
-    d->pressed.clear();d->equivalents.clear();d->escape.invalidate();
+    d->input.reset();
+    d->escape.invalidate();
 }
-bool FocusPanel::hidden() const {return d->hides>0;}
-bool FocusPanel::relative() const {return d->relative;}
+bool FocusPanel::hidden() const {return d->mouse.active();}
+bool FocusPanel::relative() const {return d->mouse.active();}
 bool FocusPanel::key() const {return d->panel.isKeyWindow;}
-bool FocusPanel::activating() const {return d->panel.isMainWindow || d->panel.isVisible;}
+bool FocusPanel::visible() const {return d->panel.isVisible;}
+bool FocusPanel::foreground() const {return d->focus().ownsInput();}
+double FocusPanel::drift() const {return d->mouse.drift();}
 bool FocusPanel::exclusive() const {return d->capture.active();}
 }

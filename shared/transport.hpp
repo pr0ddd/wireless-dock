@@ -51,17 +51,22 @@ public:
     qintptr socketDescriptor() const { return socket.socketDescriptor(); }
     qint64 plaintextPending() const { return socket.bytesToWrite(); }
     qint64 pending() const { return socket.bytesToWrite()+socket.encryptedBytesToWrite(); }
+    // One notification once the media backlog is within budget.
+    void notifyWhenDrained(qint64 limit);
     void arm(int timeoutMs=4000);
     bool open() const { return !ended && socket.isEncrypted(); }
 signals:
     void connected();
     void received(wd::Frame header,QByteArray payload);
+    void drained();
     void closed(QString detail);
 private:
     QSslSocket socket;
     QTimer watchdog;
+    qint64 drainLimit=-1;
     quint32 seqIn=0,seqOut=0;
-    bool ended=false,reading=false;
+    bool ended=false,reading=false,gracefulClose=false;
+    void closeSocket();
     void read();
 };
 

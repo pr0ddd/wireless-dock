@@ -11,10 +11,8 @@ benefit less from switching formats than small, color-coded text.
 
 View the PNGs at their original size to keep the browser from smoothing
 the vertical stripes. The 4× enlargement repeats each pixel in a 4×4 block.
-We verified that every pixel in the crops in both images matches the
-corresponding source or decoded data.
-The source contains both Latin and Cyrillic characters. Keeping the original
-test strings allows direct comparison with the archived measurements.
+The current English sample was rendered again with the production encoder.
+Both formats use the same source frames.
 
 ## Results
 
@@ -23,11 +21,11 @@ across all four frames. Lower values indicate a closer match to the source.
 
 | Region | HEVC 4:2:0 | HEVC 4:4:4 |
 |---|---:|---:|
-| Syntax-highlighted code | 13.78 | 8.55 |
-| Black text on white | 5.41 | 8.08 |
+| Syntax-highlighted code | 13.88 | 8.65 |
+| Black text on white | 5.40 | 8.07 |
 | Red and blue lines, 1 pixel wide | 68.33 | 3.07 |
-| Lines 2 pixels wide | 51.69 | 2.62 |
-| Lines 3 pixels wide | 35.35 | 2.93 |
+| Lines 2 pixels wide | 51.69 | 2.63 |
+| Lines 3 pixels wide | 35.36 | 2.93 |
 
 The stripes have nearly equal luma to isolate color detail. In 4:2:0, each
 2×2 block shares one pair of chroma samples. When red and blue alternate
@@ -36,16 +34,16 @@ depends on how the lines align with the 2×2 grid. In frame four, shown
 above, the grid boundaries run through the middle of those lines.
 
 The stripes illustrate an extreme case. Real text also has luma contrast.
-On the code sample, luma error (Y′) rose from 5.09 to 7.22 even as colors
+On the code sample, luma error (Y′) rose from 5.14 to 7.32 even as colors
 moved closer to the original.
 
-**The four frames totaled 352,632 bytes in 4:2:0 and 532,114 bytes in
+**The four frames totaled 353,560 bytes in 4:2:0 and 532,623 bytes in
 4:4:4 (+51%).** Both sessions targeted 45 Mbps. VideoToolbox (VT) averages
 bitrate over time, so the first keyframe has an outsized effect on such a
 short sequence. The 51% increase does not predict long-term network usage.
 
 For the three P-frames, the time from submission to the VT callback ranged
-from 3.31 to 3.62 ms for 4:2:0 and from 6.16 to 15.85 ms for 4:4:4.
+from 3.29 to 6.32 ms for 4:2:0 and from 4.27 to 6.18 ms for 4:4:4.
 The sequence included a cold start, and an active session may have competed
 for the encoder. This short run cannot establish sustained FPS or end-to-end
 latency.
@@ -65,22 +63,21 @@ count, chroma format and stream size.
 
 | Chroma | Target Mbps | Actual Mbps | RGB error, code | RGB error, black text |
 |---|---:|---:|---:|---:|
-| 4:4:4 | 120 | 36.92 | 1.351 | 0.803 |
-| 4:4:4 | 150 | 36.22 | 1.288 | 0.744 |
-| 4:4:4 | 180 | 35.32 | 1.254 | 0.711 |
-| 4:2:0 | 60 | 60.35 | 11.458 | 0.928 |
-| 4:2:0 | 75 | 64.44 | 11.381 | 0.799 |
-| 4:2:0 | 90 | 65.26 | 11.355 | 0.748 |
+| 4:4:4 | 120 | 37.18 | 1.351 | 0.809 |
+| 4:4:4 | 150 | 36.25 | 1.289 | 0.749 |
+| 4:4:4 | 180 | 35.50 | 1.255 | 0.719 |
+| 4:2:0 | 60 | 60.42 | 11.499 | 0.939 |
+| 4:2:0 | 75 | 64.63 | 11.422 | 0.804 |
+| 4:2:0 | 90 | 65.47 | 11.395 | 0.757 |
 
 Raising the target from 75 to 90 Mbps and from 150 to 180 Mbps reduced RGB
-error on colored code by 0.23% and 2.65%, respectively. Increasing the
+error on colored code by 0.24% and 2.63%, respectively. Increasing the
 bitrate in 4:2:0 made almost no difference to the one-pixel stripes.
 
 These measurements quantify pixel accuracy. They do not establish how
 noticeable the differences are. Actual bitrate depends heavily on content
 and fell well below some targets in this sample. We ran each setting once
-while a regular session was active. The encode times in the CSV include
-hardware contention. Choosing a profile calls for longer network tests
+with the hardware encoder. Concurrent activity can affect the timings. Choosing a profile calls for longer network tests
 under real workloads at matching frame rates.
 
 After building the benchmark, run this command from `benchmarks/text` to
@@ -103,10 +100,10 @@ The benchmark leaves session settings unchanged.
 
 | Target Mbps, left / center / right | Motion, total Mbps | Scrolling, total Mbps | Motion RGB PSNR, side / center, dB | p95 frame size, side / center, kB |
 |---|---:|---:|---:|---:|
-| 75 / 150 / 75 | 299.81 | 165.10 | 33.00 / 36.02 | 123 / 239 |
-| 60 / 120 / 60 | 239.78 | 157.62 | 32.67 / 35.47 | 104 / 198 |
-| 45 / 90 / 45 | 179.80 | 128.48 | 32.27 / 34.82 | 83 / 155 |
-| 30 / 60 / 30 | 119.93 | 94.73 | 31.68 / 34.04 | 59 / 114 |
+| 75 / 150 / 75 | 299.81 | 165.51 | 33.00 / 36.02 | 123 / 239 |
+| 60 / 120 / 60 | 239.78 | 158.02 | 32.67 / 35.47 | 104 / 198 |
+| 45 / 90 / 45 | 179.80 | 129.83 | 32.27 / 34.82 | 83 / 155 |
+| 30 / 60 / 30 | 119.93 | 94.93 | 31.68 / 34.04 | 59 / 114 |
 
 The totals combine separate measurements of one HEVC 4:2:0 side stream
 and one HEVC 4:4:4 center stream, counting the side stream twice. All runs
@@ -143,7 +140,7 @@ python3 rates.py .build/wd-text-bench --motion > .build/motion.csv
 
 ## Test setup and reproduction
 
-The four-frame test ran on December 21, 2026, on a MacBook Pro with an
+The four-frame test ran on December 31, 2026, on a MacBook Pro with an
 Apple M4 Pro running macOS 27.2.1. CoreText and CoreGraphics rendered the
 test in memory. Each 1920×1080 frame contained twelve regions with varying
 font sizes, a frame number and a shift of a few pixels. Both sessions used

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "../../sunshine/src/crypto.h"
+#include "../../third_party/sunshine/src/crypto.h"
 #include <wd/pairing.hpp>
 #include <QCryptographicHash>
 #include <QScopeGuard>

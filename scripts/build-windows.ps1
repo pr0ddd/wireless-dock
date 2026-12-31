@@ -92,15 +92,15 @@ $oldPath = $env:PATH
 try {
     $env:PATH = "$DepsRoot\bin;$QtRoot\bin;$oldPath"
     if (!$ClientExe) {
-        foreach ($source in 'sunshine\src\dock\pairing\server.cpp','moonlight-common-c\src\DockWire.h',
-                 'moonlight-common-c\enet\CMakeLists.txt','moonlight-common-c\nanors\rs.c',
-                 'moonlight-qt\app\dock\CMakeLists.txt','windows-client\CMakeLists.txt') {
+        foreach ($source in 'third_party\sunshine\src\dock\pairing\server.cpp','third_party\moonlight-common-c\src\DockWire.h',
+                 'third_party\moonlight-common-c\enet\CMakeLists.txt','third_party\moonlight-common-c\nanors\rs.c',
+                 'third_party\moonlight-qt\app\dock\CMakeLists.txt','windows-client\CMakeLists.txt') {
             Require-File "$root\$source"
         }
         $configure = @('-S',$root,'-B',$BuildDir,'-G',$Generator,
             '-DCMAKE_BUILD_TYPE=Release',"-DCMAKE_PREFIX_PATH=$QtRoot;$DepsRoot",
             "-DQt6_DIR=$QtRoot\lib\cmake\Qt6","-DOPENSSL_ROOT_DIR=$DepsRoot",
-            "-DWD_FFMPEG_ROOT=$DepsRoot",'-DWD_CORE_ONLY=OFF','-DBUILD_TESTING=OFF',
+            "-DWD_FFMPEG_ROOT=$DepsRoot",'-DWD_CORE_ONLY=OFF','-DBUILD_TESTING=OFF','-DWD_DEVELOPMENT_CLIENT=OFF',
             '-DWD_RENDER_TESTS=OFF','-DWD_UI_TESTS=OFF','-DBUILD_SHARED_LIBS=OFF')
         if ($Generator -eq 'Ninja') {
             if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'Run vcvars64.bat or deps\env.cmd before Ninja.' }
@@ -115,10 +115,14 @@ try {
     Require-File $ClientExe
     if ((Split-Path -Leaf $ClientExe) -ne 'WirelessDockClient.exe') { throw 'Expected WirelessDockClient.exe' }
 
-    $versionMatch = [regex]::Match((Get-Content -Raw -LiteralPath "$root\CMakeLists.txt"),
-                                 'project\(\s*WirelessDock\s+VERSION\s+(\d+\.\d+\.\d+)\b')
-    if (!$versionMatch.Success) { throw 'Missing CMake project version.' }
-    $version = $versionMatch.Groups[1].Value
+    $release = (Get-Content -Raw -LiteralPath "$root\VERSION").Trim()
+    if ($release -notmatch '^(\d+\.\d+\.\d+)\+([1-9]\d{0,3})$') { throw 'Invalid VERSION.' }
+    $version = $Matches[1]
+    $build = $Matches[2]
+    $metadata = (Get-Item -LiteralPath $ClientExe).VersionInfo
+    if ($metadata.ProductVersion -cne $release -or $metadata.FileVersion -cne "$version.$build") {
+        throw 'Client binary does not match VERSION. Rebuild before packaging.'
+    }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
     $run = Join-Path $OutputDir $stamp
     $stage = Join-Path $run 'WirelessDockClient'
@@ -127,7 +131,7 @@ try {
     $run = Split-Path -Parent $stage
     $exe = "$stage\WirelessDockClient.exe"
     Copy-Item -LiteralPath $ClientExe -Destination $exe
-    $deploy = @('--release','--no-compiler-runtime','--force-openssl','--qtpaths',"$QtRoot\bin\qtpaths.exe",
+    $deploy = @('--release','--no-compiler-runtime','--no-translations','--force-openssl','--qtpaths',"$QtRoot\bin\qtpaths.exe",
                 '--dir',$stage,'--plugindir',$stage,'--qml-deploy-dir',"$stage\qml",
                 '--qmldir',"$root\windows-client\ui",$exe)
     Invoke-Checked "$QtRoot\bin\windeployqt.exe" $deploy
@@ -141,18 +145,17 @@ try {
     }
     @('[Paths]','Prefix=.','Plugins=.','QmlImports=qml') | Set-Content -LiteralPath "$stage\qt.conf" -Encoding ASCII
     Copy-Item -LiteralPath "$root\LICENSE" -Destination "$stage\LICENSE.txt"
-    foreach ($dep in 'enet','nanors') {
-        $notice = "$root\moonlight-common-c\$dep\LICENSE"
-        if (Test-Path -LiteralPath $notice) { Copy-Item -LiteralPath $notice -Destination "$stage\LICENSE-$dep.txt" }
-    }
-    $zip = "$run\WirelessDockClient-$version-x64.zip"
+    Copy-Item -Recurse -LiteralPath "$root\licenses" -Destination "$stage\licenses"
+    Copy-Item -LiteralPath "$DepsRoot\include\expat.h" -Destination "$stage\licenses\expat.h"
+    Copy-Item -LiteralPath "$root\scripts\windows-login.ps1" -Destination "$stage\windows-login.ps1"
+    $zip = "$run\WirelessDockClient-$version-$build-x64.zip"
     Compress-Archive -LiteralPath $stage -DestinationPath $zip -CompressionLevel Fastest
     Write-Host "Portable application: $exe"
     Get-FileHash -LiteralPath $zip -Algorithm SHA256 | Format-List
     if ($Installer) {
-        Invoke-Checked $IsccPath @("/DStageDir=$stage","/DOutDir=$run","/DAppVersion=$version",
+        Invoke-Checked $IsccPath @("/DStageDir=$stage","/DOutDir=$run","/DAppVersion=$version","/DBuildNumber=$build",
                                    "$PSScriptRoot\wireless-dock.iss")
-        $setup = "$run\WirelessDockSetup-$version-x64.exe"
+        $setup = "$run\WirelessDockSetup-$version-$build-x64.exe"
         Require-File $setup
         Get-FileHash -LiteralPath $setup -Algorithm SHA256 | Format-List
     }

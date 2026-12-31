@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include <winver.h>
+
+1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/wireless-dock.ico"
+
+1 VERSIONINFO
+FILEVERSION @WD_VERSION_TUPLE@,@WD_BUILD_NUMBER@
+PRODUCTVERSION @WD_VERSION_TUPLE@,@WD_BUILD_NUMBER@
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Wireless Dock\0"
+            VALUE "FileDescription", "Wireless Dock for Windows\0"
+            VALUE "FileVersion", "@WD_PRODUCT_VERSION@.@WD_BUILD_NUMBER@\0"
+            VALUE "OriginalFilename", "WirelessDockClient.exe\0"
+            VALUE "ProductName", "Wireless Dock\0"
+            VALUE "ProductVersion", "@WD_VERSION@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

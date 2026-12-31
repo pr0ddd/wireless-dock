@@ -121,7 +121,7 @@ void render(Canvas& canvas, int frame) {
             pen = x+24+shift;
             run(@"}",0xdde8f7,3);
             pen = x+24+shift;
-            run(@"// Тонкие штрихи  1px  2px  3px",0x68b890,4);
+            run(@"// Thin strokes  1px  2px  3px",0x68b890,4);
 
             canvas.rect(x, y+148, tileWidth, 74, bgLines);
             // Nearly equal luma. Loss of chromatic resolution is easy to see.
@@ -133,8 +133,8 @@ void render(Canvas& canvas, int frame) {
                 }
             }
             canvas.rect(x,y+222,tileWidth,138,bgText);
-            canvas.label(x+24+shift,y+252,@"Мелкий текст без подсветки синтаксиса.",14,0);
-            canvas.label(x+24+shift,y+276,@"Aa Бб   0O  1Il|   []{}()   0123456789",13,0);
+            canvas.label(x+24+shift,y+252,@"Small text without syntax highlighting.",14,0);
+            canvas.label(x+24+shift,y+276,@"Aa Bb   0O  1Il|   []{}()   0123456789",13,0);
             canvas.label(x+24+shift,y+303,@"if (width < 1080) return false",16,0);
             canvas.label(x+24+shift,y+332,@"window.focus()    90 Hz",18,0);
         }

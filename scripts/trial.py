@@ -46,7 +46,7 @@ def line(stream,tag):
         result=re.search(rb"(?:^|\n)"+tag.encode()+rb" ([0-9]+)\r?\n",data)
         if result: return result[1].decode()
     raise RuntimeError('Missing '+tag+' message')
-cmd=['build/dock/mac-host/WirelessDockHost.app/Contents/MacOS/WirelessDockHost','--trial',remote,str(args.tracks)]
+cmd=['build/dock/mac-host/wd_host_trial','--trial',remote,str(args.tracks)]
 if args.reconnect:
     if args.preview or args.screens or args.native or args.layout or args.duration>25: p.error('reconnect uses existing displays with headless output for <=25 s')
     cmd.append('--reconnect')
@@ -68,7 +68,7 @@ try:
     if args.preview: opts.append('--preview')
     if args.screens: opts.append('--screens')
     if ssh:
-        cmd=ssh+[r'cd /d C:\dev\WirelessDock && call deps\env.cmd >nul && build\windows-client\WirelessDockClient.exe '+' '.join(opts)]
+        cmd=ssh+[r'cd /d C:\dev\WirelessDock && call deps\env.cmd >nul && build\windows-client\wd_client_trial.exe '+' '.join(opts)]
         if args.screens or args.preview:
             mode='screens' if args.screens else 'preview'
             cmd=ssh+[fr'powershell.exe -NoProfile -File C:\dev\WirelessDock\src\scripts\interactive-trial.ps1 -Server {host} -Port {port} -Tracks {args.tracks} -Fps {args.fps} -Seconds {args.duration} -Mode {mode}']
@@ -78,7 +78,7 @@ try:
             if args.borrow_center: cmd[-1]+=' -BorrowCenter 1'
             if args.hidpi: cmd[-1]+=' -HiDpi 1'
     else:
-        cmd=['build/dock/windows-client/WirelessDockClient']+opts
+        cmd=['build/dock/windows-client/wd_client_trial']+opts
     c=sp.Popen(cmd,stdout=sp.PIPE,text=True)
     secret=line(c.stdout,'PAIR')
     if len(secret)!=4: raise RuntimeError('Invalid transient PIN')

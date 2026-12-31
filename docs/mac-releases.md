@@ -12,11 +12,10 @@ and trusted devices are independent of the signed host.
 
 Use the [Mac build prerequisites](../BUILD_MACOS.md) and a valid Developer ID
 Application identity in the signing user's Keychain. Set `WD_TEAM_ID` in the
-release shell. Increase `WD_BUILD_NUMBER` for each release.
+release shell. Increment the build after the plus sign in the shared `VERSION` file for each release.
 
 ```sh
 export WD_TEAM_ID="<your Apple team ID>"
-export WD_BUILD_NUMBER=2
 scripts/build-macos.sh --release
 ```
 
@@ -34,7 +33,7 @@ and `WD_NOTARY_ISSUER` for a team key's issuer. Keep private keys outside the
 checkout. Never paste key contents into scripts or documentation.
 
 ```sh
-scripts/notarize-macos.sh dist/releases/WirelessDock-Host-0.1.0-2-arm64.dmg
+scripts/notarize-macos.sh dist/releases/WirelessDock-Host-0.1.0-51-arm64.dmg
 ```
 
 This step submits the signed DMG to Apple and waits for acceptance. Repeating
@@ -58,7 +57,7 @@ For an existing Developer ID installation, run a preflight with the current
 host still open. Use the actual path of the installed app.
 
 ```sh
-image=dist/releases/WirelessDock-Host-0.1.0-4-arm64.dmg
+image=dist/releases/WirelessDock-Host-0.1.0-51-arm64.dmg
 host="/Applications/Wireless Dock Host.app"
 scripts/update-macos.sh --check "$image" "$host"
 ```

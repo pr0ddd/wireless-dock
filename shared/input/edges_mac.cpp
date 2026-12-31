@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include <wd/edges.hpp>
+#include <wd/pointer_observer.hpp>
 #include "edge_routes.hpp"
 #include <CoreGraphics/CoreGraphics.h>
 #include <QDebug>
 #include <QElapsedTimer>
-#include <QTimer>
 #include <cmath>
 
 namespace wd::input {
@@ -44,40 +44,23 @@ bool stillValid(const detail::EdgeJump &jump) {
 } // namespace
 
 struct EdgeBridge::Impl {
-    QTimer timer;
+    PointerObserver observer;
     QElapsedTimer clock;
     detail::EdgeRoutes routes;
-    std::optional<QPoint> last;
-    qint64 lastMoved = 0;
-
-    Impl() {
-        timer.setTimerType(Qt::PreciseTimer);
-        QObject::connect(&timer, &QTimer::timeout, &timer, [this] { tick(); });
-    }
 
     void install(detail::EdgeRoutes next) {
-        timer.stop();
+        observer.stop();
         routes = std::move(next);
-        last.reset();
-        lastMoved = 0;
         if (!routes.enabled()) return;
         clock.start();
-        timer.start(8);
+        if (auto p = cursorPoint()) routes.sample(*p, clock.elapsed());
+        observer.start([this](auto) { moved(); });
     }
 
-    void tick() {
+    void moved() {
         const auto p = cursorPoint();
-        if (!p) {
-            if (timer.interval() != 250) timer.setInterval(250);
-            return;
-        }
-        const auto now = clock.elapsed();
-        if (p != last) lastMoved = now;
-        last = p;
-        const int interval = now - lastMoved > 350 ? 32 : 8;
-        if (timer.interval() != interval) timer.setInterval(interval);
-
-        const auto crossing = routes.sample(*p, now);
+        if (!p) return;
+        const auto crossing = routes.sample(*p, clock.elapsed());
         if (!crossing || !stillValid(*crossing)) return;
         // Recheck the position after the geometry query so we cannot redirect
         // a cursor which has already left the edge along a native path.
@@ -85,7 +68,7 @@ struct EdgeBridge::Impl {
         const QPoint target = crossing->target;
         const auto result = CGWarpMouseCursorPosition(CGPointMake(target.x(), target.y()));
         if (result != kCGErrorSuccess) {
-            timer.stop();
+            observer.stop();
             qWarning() << "Wireless Dock edge bridge suspended, CGError" << int(result);
         }
     }

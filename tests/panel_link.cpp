@@ -21,6 +21,25 @@ int main(int argc,char** argv){
     ui::Panel pc(nullptr,false,true),mac(nullptr,true);
     pc.change("host","test-local.invalid");
     CHECK(pc.apply());
+    {
+        int starts=0;
+        DesktopPanel agent(pc,[](QJsonObject){return true;});
+        QObject::connect(&agent,&DesktopPanel::startRequested,&pc,[&]{++starts;});
+        agent.available(true); // ordinary --tray must stay idle
+        CHECK(starts==0);
+        agent.available(false);
+        agent.startOnFirstLink(QDeadlineTimer(startupTimeoutMs(1)));
+        CHECK(starts==0);
+        agent.available(true);
+        CHECK(starts==1);
+        agent.available(false);
+        agent.available(true); // reconnection cannot replay a launch command
+        CHECK(starts==1);
+        agent.available(false);
+        agent.startOnFirstLink(QDeadlineTimer(0));
+        agent.available(true);
+        CHECK(starts==1);
+    }
     auto a=pairing::loadIdentity("panel-mac",true);
     auto b=pairing::loadIdentity("panel-pc",true);
     Link server(a,&app),client(b,&app);
@@ -50,9 +69,10 @@ int main(int argc,char** argv){
         else if(h.type==WD_PANEL) desktop.receive(object(bytes));
     });
     QObject::connect(&desktop,&DesktopPanel::startRequested,&pc,[&]{
+        if(pc.desktopLocked()){pc.setBusy(true);return;}
         pc.setConnected(true);pc.setBrightness("center",60);
     });
-    QObject::connect(&desktop,&DesktopPanel::stopRequested,&pc,[&]{pc.setConnected(false);});
+    QObject::connect(&desktop,&DesktopPanel::stopRequested,&pc,[&]{pc.setBusy(false);pc.setConnected(false);});
     QObject::connect(&pc,&ui::Panel::brightnessRequested,&app,[&](QString role,int amount){
         pc.setBrightness(role,amount);
     });
@@ -61,13 +81,87 @@ int main(int argc,char** argv){
         while(!ready() && !deadline.hasExpired()) QCoreApplication::processEvents(QEventLoop::AllEvents,15);
         return ready();
     };
+    {
+        ui::Panel other(nullptr,true);
+        MacPanel shortWait(other,[](const QJsonObject&){return false;},std::chrono::milliseconds(30));
+        shortWait.setTrustedPeers({"pc"});
+        CHECK(other.canQueueConnection());
+        other.toggle();
+        CHECK(other.busy() && !shortWait.requestPending());
+        CHECK(until([&]{return !other.busy();}) && other.status()=="Connection request expired");
+    }
+    editor.setTrustedPeers({"pc","second"});
+    mac.toggle();
+    CHECK(!mac.busy() && !mac.canQueueConnection());
+    editor.setTrustedPeers({"pc"});
+    mac.toggle();
+    CHECK(mac.canQueueConnection() && mac.busy() && !editor.requestPending());
+    editor.setTrustedPeers({"other"});
+    CHECK(!mac.busy());
+    editor.setTrustedPeers({"pc"});
+    mac.toggle();
+    mac.toggle();
+    CHECK(!mac.busy() && !editor.requestPending());
+    mac.toggle();
+    editor.available(false);
+    CHECK(mac.busy() && !editor.requestPending());
     client.dial("127.0.0.1",listener.serverPort());
     CHECK(until([&]{return mac.remoteLoaded();}));
+    CHECK(until([&]{return mac.connected() && !editor.requestPending();}));
+    CHECK(!mac.canQueueConnection());
+    editor.requestSession(false);
+    CHECK(until([&]{return !mac.connected() && !editor.requestPending();}));
+    editor.available(false);
+    editor.available(true);
+    editor.reload();
+    CHECK(until([&]{return mac.remoteAvailable();}));
     CHECK(!mac.connected() && !privateData && mac.displays()==pc.displays());
     editor.requestSession(true);
+    CHECK(editor.requestPending());
+    editor.requestSession(false);
+    CHECK(until([&]{return !editor.requestPending();}));
+    CHECK(!mac.connected() && !pc.connected() && !mac.busy());
+    desktop.setDesktopLocked(true);
+    CHECK(until([&]{return mac.desktopLocked() && mac.status()=="Windows locked";}));
+    mac.toggle();
+    CHECK(editor.requestPending());
+    CHECK(until([&]{return !editor.requestPending() && mac.busy() && !mac.connected() &&
+                            mac.status()=="Waiting for Windows to unlock…";}));
+    mac.toggle();
+    CHECK(until([&]{return !editor.requestPending() && !mac.busy() && !pc.busy();}));
+    desktop.setDesktopLocked(false);
+    CHECK(until([&]{return !mac.desktopLocked() && !mac.connected();}));
+    editor.requestSession(true);
     CHECK(until([&]{return mac.connected() && mac.brightness().value("center").toInt()==60;}));
+    desktop.setDesktopLocked(true);
+    CHECK(until([&]{return mac.connected() && mac.desktopLocked() && mac.status()=="Windows locked";}));
+    desktop.setDesktopLocked(false);
+    CHECK(until([&]{return !mac.desktopLocked() && mac.status()=="Connected";}));
+    int retries=0;
+    QObject::connect(&desktop,&DesktopPanel::retryRequested,&pc,[&]{
+        ++retries;
+        pc.setIssues({});
+    });
+    pc.setIssues({{"center","Center unavailable"}});
+    CHECK(until([&]{return mac.issues()["center"]=="Center unavailable";}));
+    CHECK(mac.connected() && mac.status()=="Center unavailable" && !mac.dirty());
+    mac.retryOutputs();
+    CHECK(until([&]{return retries==1 && !mac.busy() && mac.issues().isEmpty();}));
+    CHECK(pc.connected() && mac.connected() && !mac.dirty());
+    bool busyAtSave = false;
+    auto queuedUpdate=QObject::connect(&pc, &ui::Panel::applyRequested, &app, [&] {
+        QMetaObject::invokeMethod(&pc, [&]{ pc.setBusy(true); }, Qt::QueuedConnection);
+    });
+    auto saved=QObject::connect(&editor, &MacPanel::accepted, &app, [&]{
+        busyAtSave = mac.busy();
+    });
     mac.selectBitrate(1);
     CHECK(mac.dirty() && mac.apply());
+    CHECK(until([&]{return !editor.requestPending();}));
+    CHECK(busyAtSave && !mac.dirty());
+    QObject::disconnect(queuedUpdate);
+    QObject::disconnect(saved);
+    pc.setBusy(false);
     CHECK(until([&]{return !mac.busy() && !mac.dirty() && pc.bitrateIndex()==1;}));
     const auto previous = pc.settings()["monitors"].toList();
     mac.setRates(-1,120,60);

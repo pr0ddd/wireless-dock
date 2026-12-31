@@ -5,7 +5,7 @@
 #include <QRect>
 #include <QVector>
 #include <algorithm>
-#include <limits>
+#include "pointer_layout.hpp"
 
 namespace wd::desk {
 // Compare without operator[] on a mutable object. Reading a missing key
@@ -68,81 +68,6 @@ inline Plan plan(const QJsonArray& rows){
     return p;
 }
 
-struct Tile {
-    QString role;
-    QRect logical, actual;
-    bool native=false, input=false;
-};
-// A transition only changes cursor composition on the originating stream.
-inline int originStream(const QVector<Tile>& tiles,int origin){
-    if(origin<0 || origin>=tiles.size()) return -1;
-    const auto& t=tiles[origin];
-    return t.native || t.role=="macbook" || !t.actual.isValid() ? -1 : origin;
-}
-// SendInput's absolute mouse coordinates address the full Windows desktop.
-// Aim at the middle of the target pixel, including on negative-origin screens.
-inline int normalized(int pixel,int origin,int extent){
-    if(extent<=0 || extent>65536 || pixel<origin || qint64(pixel)-origin>=extent) return -1;
-    return int(((qint64(pixel)-origin)*65536+32768)/extent);
-}
-// WindowServer can include a warp in the first physical delta or deliver
-// already queued samples first. Remove only the known relocation, once.
-class WarpDelta {
-    QPointF offset;
-    int pending=0;
-public:
-    void reset(QPointF shift={}){
-        offset=shift;
-        pending=shift.manhattanLength()<64 ? 0 : 4;
-    }
-    QPointF physical(QPointF d){
-        if(!pending || d.isNull()) return d;
-        --pending;
-        const auto candidate=d-offset;
-        if(9*QPointF::dotProduct(candidate,candidate)>=QPointF::dotProduct(offset,offset)) return d;
-        pending=0;
-        return candidate;
-    }
-};
-// A single owner, position and ordered exchange for each crossing.
-struct Pointer {
-    enum class Phase { Local, Entering, Remote, Returning };
-    Phase phase=Phase::Local;
-    qint64 turn=0;
-    QPoint position;
-    QPointF residual;
-    int display=-1,origin=-1;
-    bool local() const {return phase==Phase::Local;}
-    bool ready() const {return phase==Phase::Remote;}
-    bool returning() const {return phase==Phase::Returning;}
-    void enter(int from,int to,QPoint start){
-        if(local()){origin=from;residual={};}
-        ++turn;
-        display=to;position=start;phase=Phase::Entering;
-    }
-    bool confirm(qint64 token){
-        if(token!=turn || phase!=Phase::Entering) return false;
-        phase=Phase::Remote;return true;
-    }
-    QPoint delta(QPointF d){
-        residual+=d;
-        const auto whole=residual.toPoint();
-        residual-=whole;
-        return whole;
-    }
-    void requestReturn(QPoint target){
-        position=target;phase=Phase::Returning;
-    }
-    bool finish(qint64 token){
-        if(!returning() || turn!=token) return false;
-        phase=Phase::Local;
-        display=origin=-1;residual={};
-        return true;
-    }
-};
-inline bool canPark(const QRect& source,QPoint last,QPoint current){
-    return source.contains(current) && current==last;
-}
 // Permit switching to a covered application and moving its window. Keep
 // ordinary typing scoped to the currently controlled Windows display.
 inline bool windowShortcut(int vk,bool alt,bool win,bool shift,bool ctrl){
@@ -150,66 +75,7 @@ inline bool windowShortcut(int vk,bool alt,bool win,bool shift,bool ctrl){
     if(ctrl) return false;
     if(vk==0x10 || vk==0x12 || vk==0x5b) return true;
     if(vk==tab) return alt && !win;
+    if(vk==0x20) return win && !alt && !shift;
     return (vk==left || vk==right) && win && shift && !alt;
-}
-struct Crossing { int index=-1; QPoint point; };
-inline QPoint clampPoint(const QRect& r,QPoint p){
-    return {std::clamp(p.x(),r.left(),r.right()),std::clamp(p.y(),r.top(),r.bottom())};
-}
-// Stay next to the crossing in native desktop pixels. Avoid hot corners
-// and never move a Windows cursor across the middle of a presentation.
-inline QPoint streamBoundary(QRect screen,QPoint from){
-    const auto near=clampPoint(screen,from);
-    auto p=clampPoint(screen.adjusted(1,1,-1,-1),near);
-    if(near.x()==screen.left() || near.x()==screen.right())
-        p.setY(std::clamp(p.y(),screen.top()+8,screen.bottom()-8));
-    else p.setX(std::clamp(p.x(),screen.left()+8,screen.right()-8));
-    return p;
-}
-// A laptop shortcut joins two edges even though they don't touch in the
-// desktop layout. Map both endpoints exactly and keep any horizontal travel
-// beyond the seam. Coordinates stay in the shared layout until handoff.
-inline QPoint sideLanding(QRect from,QRect to,QPoint dest,int direction){
-    const int height=std::max(1,from.height()-1);
-    const int y=std::clamp(dest.y()-from.top(),0,height);
-    const int excess=direction<0 ? from.left()-dest.x() : dest.x()-from.right();
-    const int inset=std::max(4,excess-1);
-    return clampPoint(to,{direction<0 ? to.right()-inset : to.left()+inset,
-                          to.top()+int((qint64(y)*(to.height()-1)+height/2)/height)});
-}
-// Source and destination can have different heights. Map shared edges
-// directly. The laptop also has shortcuts to the outer sides of the desk.
-inline Crossing cross(const QVector<Tile>& tiles,int from,QPoint point,QPoint delta,bool jumps){
-    if(from<0 || from>=tiles.size()) return {};
-    const auto& t=tiles[from];
-    const QRect a=t.logical;
-    const auto dest=point+delta;
-    const int dx=dest.x()<a.left() ? -1 : dest.x()>a.right() ? 1 : 0;
-    const int dy=dest.y()<a.top() ? -1 : dest.y()>a.bottom() ? 1 : 0;
-    if(!dx && !dy) return {};
-    const auto end=clampPoint(a,dest);
-    for(const auto step : {QPoint(dx,0),QPoint(0,dy)}){
-        if(step.isNull()) continue;
-        for(int i=0;i<tiles.size();++i){
-            if(i==from || !tiles[i].logical.contains(end+step)) continue;
-            const auto target=tiles[i].logical;
-            const int beyond=step.x() ? std::abs(dest.x()-end.x()) : std::abs(dest.y()-end.y());
-            return {i,clampPoint(target,end+step*std::max(4,beyond))};
-        }
-    }
-    if(jumps && dx && t.role=="macbook"){
-        int target=-1, distance=std::numeric_limits<int>::max();
-        for(int i=0;i<tiles.size();++i){
-            const auto r=tiles[i].logical;
-            if((dx<0 && r.right()>=a.center().x()) || (dx>0 && r.left()<=a.center().x())) continue;
-            const int d=qAbs(r.center().x()-a.center().x());
-            if(d<distance){distance=d;target=i;}
-        }
-        if(target>=0){
-            auto r=tiles[target].logical;
-            return {target,sideLanding(a,r,dest,dx)};
-        }
-    }
-    return {};
 }
 } // namespace wd::desk

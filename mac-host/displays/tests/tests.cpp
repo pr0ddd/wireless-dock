@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "layout.hpp"
 #include "placement.hpp"
+#include "registration.hpp"
 #include <algorithm>
 #include <climits>
 #include <iostream>
@@ -185,6 +186,109 @@ void placement() {
     expectError([&] { restore(docked, physical); });
 }
 
+void partialDesk() {
+    auto screens = homeDisplays();
+    const DisplaySpec tv{"display4",3840,-540,3840,2160,144};
+    screens.push_back(tv);
+    screens.erase(screens.begin()+2);
+    arrangeSurvivors(screens);
+    validateLayout(screens);
+    require(screens[2].x==1920 && screens[1].x==0, "Survive a missing bridge");
+    screens.erase(screens.begin()+1);
+    arrangeSurvivors(screens);
+    validateLayout(screens);
+    require(screens.front().x==0 && screens[1].x==1920, "Survive unavailable origin");
+    screens=homeDisplays();
+    screens.pop_back();
+    arrangeSurvivors(screens);
+    require(screens.front().x==-1920 && screens[1].x==0,"Keep valid placement");
+    screens.clear();
+    arrangeSurvivors(screens);
+}
+
+void nativeRegistration() {
+    const DisplaySpec target{"display4", 3840, -540, 3840, 2160, 120};
+    struct Output {
+        ActiveDisplay active{};
+        bool owner = true;
+        std::string uuid;
+    } device;
+    std::vector<int> verified;
+    int registrations = 0, promotions = 0;
+    auto create = [&](const DisplaySpec& spec) {
+        ++registrations;
+        return Output{{spec, 42}, true, {}};
+    };
+    auto verify = [&](Output& output, bool requireTiming) {
+        const auto& spec = output.active.spec;
+        if (output.uuid.empty() && spec.width == 3840 && spec.height == 2160 && spec.fps > 60)
+            throw std::runtime_error("Unlisted on cold start");
+        require(requireTiming == !output.uuid.empty(), "Require reported timing at final verification");
+        output.uuid = "own-output";
+        verified.push_back(spec.fps);
+    };
+    auto promote = [&](Output& output, const DisplaySpec& requested) {
+        ++promotions;
+        auto initial = requested;
+        initial.fps = 60;
+        require(output.active.spec == initial && output.uuid == "own-output", "Retain the registered geometry");
+        return true;
+    };
+    registerNative(device, target, create, verify, promote);
+    require(verified == std::vector<int>({60,120}) && registrations == 1 && promotions == 1 &&
+            device.active.spec == target && device.active.id == 42 && target.fps == 120,
+            "Cold 4K start must publish the requested mode on one owned display");
+    for (auto direct : {DisplaySpec{"center",0,0,1920,1080,120}, DisplaySpec{"right",1920,0,1080,1920,120},
+                        DisplaySpec{"display4",3840,-540,3840,2160,60}, DisplaySpec{"left",-1920,0,1920,1080,120,true}}) {
+        verified.clear();
+        registerNative(device, direct, create, verify, promote);
+        require(verified == std::vector<int>{direct.fps} && promotions == 1 && device.active.spec == direct,
+                "Do not stage unrelated modes");
+    }
+    DisplaySpec portrait{"right",1920,-416,2160,3840,144};
+    verified.clear();
+    registerNative(device, portrait, create, verify, promote);
+    require(verified == std::vector<int>({60,144}) && device.active.spec == portrait,
+            "Registration follows geometry regardless of role and orientation");
+
+    const int accepted = promotions;
+    expectError([&] {
+        registerNative(device, target, create, [](Output&, bool) {
+            throw std::runtime_error("Initial registration rejected");
+        }, promote);
+    });
+    expectError([&] {
+        registerNative(device, target, [&](const auto& spec) {
+            auto output = create(spec);
+            output.owner = false;
+            return output;
+        }, verify, promote);
+    });
+    expectError([&] {
+        registerNative(device, target, create, [](Output&, bool) {}, promote);
+    });
+    require(promotions == accepted, "Never retime unregistered, foreign or unidentified displays");
+    expectError([&] {
+        registerNative(device, target, create, verify, [](Output&, const auto&) { return false; });
+    });
+    expectError([&] {
+        registerNative(device, target, create, [&](Output& output, bool requireTiming) {
+            if (requireTiming) throw std::runtime_error("Only 60 Hz available");
+            verify(output, false);
+        }, promote);
+    });
+    for (bool changeID : {true,false}) {
+        expectError([&] {
+            registerNative(device, target, create, [&](Output& output, bool requireTiming) {
+                verify(output, requireTiming);
+                if (!requireTiming) return;
+                if (changeID) ++output.active.id;
+                else output.uuid = "replacement";
+            }, promote);
+        });
+    }
+}
+
 void existingVirtualScreens() {
     Snapshot screens{
         {"built-in", {1, CGRectMake(0, 0, 1512, 982), true, false, true}},
@@ -225,6 +329,8 @@ int main() {
     try {
         profiles();
         numberedDisplays();
+        nativeRegistration();
+        partialDesk();
         placement();
         existingVirtualScreens();
         lifecycle();

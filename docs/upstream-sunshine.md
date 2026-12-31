@@ -1,5 +1,9 @@
 # Building upstream Sunshine on macOS
 
+This is a historical experiment with a separate full upstream checkout.
+For Wireless Dock itself, follow the [Mac build guide](../BUILD_MACOS.md).
+The source subset under `third_party/` intentionally omits the upstream web application.
+
 On December 21, 2026, the upstream `sunshine` Release target and web UI
 built successfully on arm64 macOS 27.2.1 using SDK 27.3, Apple Clang 21 and
 CMake 4.3. The build disabled the tray, upstream documentation and tests.

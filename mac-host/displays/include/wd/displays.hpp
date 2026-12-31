@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 #include <utility>
@@ -21,12 +22,22 @@ struct DisplaySpec {
 
     int pixelWidth() const { return width * (hidpi ? 2 : 1); }
     int pixelHeight() const { return height * (hidpi ? 2 : 1); }
+    bool operator==(const DisplaySpec& other) const {
+        return role==other.role && x==other.x && y==other.y &&
+               width==other.width && height==other.height && fps==other.fps && hidpi==other.hidpi &&
+               laptopX==other.laptopX && laptopY==other.laptopY &&
+               laptopWidth==other.laptopWidth && laptopHeight==other.laptopHeight;
+    }
 };
 
 struct ActiveDisplay {
     DisplaySpec spec;
     std::uint32_t id; // Only valid for this session. Match SCDisplay.displayID.
 };
+
+// With a negotiated live session, the host can report an unavailable role
+// and keep the remaining outputs. Strict probes still fail on any error.
+using DisplayIssues = std::map<std::string, std::string>;
 
 std::vector<DisplaySpec> homeDisplays();
 std::pair<int,int> builtInSize();
@@ -55,15 +66,19 @@ public:
 
     static bool nativeAvailable() noexcept; // ABI check only, no display changes.
     std::vector<ActiveDisplay> start(const std::vector<DisplaySpec>& specs,
-                                     DisplayBackend backend = DisplayBackend::Native);
+                                     DisplayBackend backend = DisplayBackend::Native,
+                                     DisplayIssues* issues = nullptr);
     // Reconcile after wake, physical hotplug, or an edited profile. Keeps
     // healthy native screens with unchanged modes. Refresh capture IDs from
-    // the return value. A device/configuration error tears down the session.
-    std::vector<ActiveDisplay> update(const std::vector<DisplaySpec>& specs);
+    // the return value. Pass issues to isolate per-display registration failures.
+    std::vector<ActiveDisplay> update(const std::vector<DisplaySpec>& specs, DisplayIssues* issues = nullptr);
     bool needsUpdate() const;
     // Re-anchor existing native displays when the built-in panel disappears
     // or returns. Never recreate or replace a capture source mid-stream.
     bool reflowLaptop(std::vector<ActiveDisplay>& screens);
+    // Reconcile externally changed positions without recreating screens.
+    // Unavailable capture sources retain their slot with an invalid ID.
+    bool observe(std::vector<ActiveDisplay>& screens);
     void stop();
 
 private:

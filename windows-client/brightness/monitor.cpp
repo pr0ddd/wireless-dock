@@ -8,34 +8,15 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <deque>
-#ifdef Q_OS_WIN
-#include <windows.h>
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-#include <QtGui/qscreen_platform.h>
-#endif
-#endif
+#include "../../shared/windows_display.hpp"
 
 namespace wd {
 namespace {
 using namespace ddc;
 Binding screenBinding(QScreen* screen) {
 #ifdef Q_OS_WIN
-    if (!screen) return {};
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-    auto* native = screen->nativeInterface<QNativeInterface::QWindowsScreen>();
-    HMONITOR h = native ? native->handle() : nullptr;
-#else
-    // Older Qt scales logical sizes on Windows but keeps physical origins.
-    const auto origin = screen->geometry().topLeft();
-    HMONITOR h = MonitorFromPoint(POINT{origin.x(), origin.y()}, MONITOR_DEFAULTTONULL);
-#endif
-    MONITORINFOEXW info{};
-    info.cbSize = sizeof(info);
-    if (!h || !GetMonitorInfoW(h, &info)) return {};
-#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
-    if (origin != QPoint(info.rcMonitor.left, info.rcMonitor.top)) return {};
-#endif
-    return {QString::fromWCharArray(info.szDevice).toUpper(), reinterpret_cast<quintptr>(h), {}};
+    const auto output = display::resolve(screen, true);
+    return {output.device, reinterpret_cast<quintptr>(output.handle), {}};
 #else
     Q_UNUSED(screen)
     return {};
@@ -98,6 +79,10 @@ struct MonitorBrightness::State {
             if (!generation->load()) return pump();
             const auto response = watcher->result();
             const int track=command.track;
+            if (command.action == Action::Read && !failures.at(track) && !response.signalMode.isEmpty()) {
+                Q_EMIT owner->signalMode(track, response.signalMode);
+                if (!generation->load()) return pump();
+            }
             if (response.verified && response.error.isEmpty()) {
                 bindings[command.track] = response.binding;
                 failures[track]=0;

@@ -1,16 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "quick_brightness_p.hpp"
 #include "quick_brightness.hpp"
-#include <QTimer>
 #include <QRegularExpression>
 
 namespace {
-constexpr CGFloat width = 326, rowH = 64, inset = 18, headerH = 49, footerH = 52;
+constexpr CGFloat width = 340, rowH = 62, compactH = 36, inset = 18, headerH = 49, footerH = 52;
 
 NSImage* symbol(NSString* name, CGFloat size) {
     auto image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
     return [image imageWithSymbolConfiguration:
         [NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightMedium]];
+}
+NSImage* trayIcon() {
+    auto glyph = symbol(@"display.2",14) ?: symbol(@"display",14);
+    NSImage* image = [NSImage imageWithSize:NSMakeSize(24,18) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        const auto size = glyph.size;
+        if (size.width <= 0 || size.height <= 0) return NO;
+        const CGFloat scale = MIN(22 / size.width, 15 / size.height);
+        const CGFloat w = size.width * scale, h = size.height * scale;
+        [glyph drawInRect:NSMakeRect(NSMidX(rect)-w/2,NSMidY(rect)-h/2,w,h)];
+        return YES;
+    }];
+    [image setTemplate:YES];
+    return image;
 }
 NSTextField* label(NSRect frame, CGFloat size, CGFloat weight) {
     auto text = [NSTextField labelWithString:@""];
@@ -34,6 +46,14 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
     if (match.hasMatch()) return "Display " + match.captured(1);
     return screen.isEmpty() ? QString("Display %1").arg(ordinal) : screen;
 }
+NSString* sessionStatus(const wd::ui::Panel& panel) {
+    if (!panel.remoteAvailable()) return panel.canQueueConnection() && panel.busy()
+        ? @"Waiting for PC · up to 5 minutes" : @"Waiting for PC";
+    if (panel.desktopLocked())
+        return panel.busy() && !panel.connected() ? @"Waiting for Windows to unlock" : @"Windows locked";
+    if (panel.busy()) return panel.connected() ? @"Updating displays…" : @"Connecting…";
+    return panel.connected() ? @"Connected" : @"Disconnected";
+}
 }
 
 @implementation WDBrightnessView
@@ -41,12 +61,26 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
 @end
 
 
+@implementation WDBrightnessSlider
+- (void)beginAdjustment { _trackingBrightness = YES; }
+- (void)endAdjustment {
+    if (!_trackingBrightness) return;
+    _trackingBrightness = NO;
+    if (self.enabled) [self sendAction:self.action to:self.target];
+}
+- (void)mouseDown:(NSEvent*)event {
+    if (!self.enabled) return;
+    [self beginAdjustment];
+    [super mouseDown:event];
+    [self endAdjustment];
+}
+@end
+
 @implementation WDBrightnessRow
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        _confirmed = -1;
-        _name = label(NSMakeRect(inset,3,width-2*inset-60,19),13,NSFontWeightSemibold);
-        _value = label(NSMakeRect(width-inset-60,4,60,18),12,NSFontWeightMedium);
+        _name = label(NSMakeRect(inset,3,width-2*inset-94,19),13,NSFontWeightSemibold);
+        _value = label(NSMakeRect(width-inset-88,4,88,18),12,NSFontWeightMedium);
         _value.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
         _value.alignment = NSTextAlignmentRight;
         _value.textColor = NSColor.secondaryLabelColor;
@@ -57,25 +91,25 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
             icon.contentTintColor = NSColor.secondaryLabelColor;
             icon.frame = NSMakeRect(i ? width-inset-20 : inset,28,20,20);
             [self addSubview:icon];
+            if (i) _bright = icon; else _dim = icon;
         }
-        _slider = [NSSlider sliderWithValue:0 minValue:0 maxValue:100 target:nil action:nil];
-        _slider.frame = NSMakeRect(inset+25,24,width-2*inset-50,28);
-        _slider.continuous = NO; // One DDC request on release, never one per mouse movement.
+        _slider = [[WDBrightnessSlider alloc] initWithFrame:NSMakeRect(inset+25,24,width-2*inset-50,28)];
+        _slider.minValue = 0;
+        _slider.maxValue = 100;
+        _slider.continuous = YES;
         _slider.altIncrementValue = 1;
         [self addSubview:_slider];
     }
     return self;
 }
 - (void)readback:(NSInteger)percent available:(BOOL)available {
-    if (percent != _confirmed || !available) {
-        _pending = NO;
-        ++_revision;
-    }
-    _confirmed = percent;
-    if (_pending) return;
-    _slider.enabled = available && percent >= 0;
+    const BOOL missing = percent < 0;
+    _slider.enabled = available && !missing;
+    _slider.hidden = _dim.hidden = _bright.hidden = missing;
+    if (_slider.trackingBrightness && _slider.enabled) return;
     _slider.doubleValue = MAX(0,percent);
-    _value.stringValue = percent < 0 ? @"—" : [NSString stringWithFormat:@"%ld%%",(long)percent];
+    _value.stringValue = missing ? @"Unavailable" : [NSString stringWithFormat:@"%ld%%",(long)percent];
+    _value.toolTip = missing ? @"No brightness reading. Check DDC/CI in the monitor menu." : nil;
     _value.textColor = NSColor.secondaryLabelColor;
 }
 @end
@@ -84,13 +118,10 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
 @implementation WDBrightnessPopover
 - (instancetype)initWithStatusItem:(BOOL)useItem {
     if ((self = [super init])) {
-        if (useItem) _status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-        _status.button.image = symbol(@"display.2",15);
-        _status.button.toolTip = @"Wireless Dock";
-        [_status.button setAccessibilityLabel:@"Wireless Dock"];
-        _status.button.target = self;
-        _status.button.action = @selector(toggle:);
-        [_status.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+        if (useItem) {
+            _status = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+            [self configureButton:_status.button];
+        }
         _rows = [NSMutableArray array];
         _popover = [NSPopover new];
         _popover.behavior = NSPopoverBehaviorTransient;
@@ -98,7 +129,7 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
         auto root = [[WDBrightnessView alloc] initWithFrame:NSMakeRect(0,0,width,160)];
         controller.view = root;
         auto heading = label(NSMakeRect(inset,15,230,22),15,NSFontWeightSemibold);
-        heading.stringValue = @"Wireless Dock";
+        heading.stringValue = @"Brightness";
         [root addSubview:heading];
         [root addSubview:iconButton(@"ellipsis.circle",@"More options",NSMakeRect(width-47,9,32,31),self,@selector(more:))];
         _scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
@@ -115,7 +146,7 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
         _divider = [NSBox new];
         _divider.boxType = NSBoxSeparator;
         [root addSubview:_divider];
-        _settings = [NSButton buttonWithTitle:@"Display Settings…" target:self action:@selector(settingsClicked:)];
+        _settings = [NSButton buttonWithTitle:@"Display Settings…" target:self action:@selector(openSettings)];
         _settings.bordered = NO;
         _settings.font = [NSFont systemFontOfSize:13];
         _settings.contentTintColor = NSColor.controlAccentColor;
@@ -129,80 +160,115 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
     }
     return self;
 }
+- (void)configureButton:(NSButton*)button {
+    button.image = trayIcon();
+    button.imagePosition = NSImageOnly;
+    button.imageScaling = NSImageScaleProportionallyDown;
+    button.target = self;
+    button.action = @selector(toggle:);
+    [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+    [button setAccessibilityLabel:@"Wireless Dock"];
+    button.accessibilityCustomActions = @[
+        [[NSAccessibilityCustomAction alloc] initWithName:@"Display Settings" target:self selector:@selector(openSettings)],
+        [[NSAccessibilityCustomAction alloc] initWithName:@"Brightness" target:self selector:@selector(present)],
+        [[NSAccessibilityCustomAction alloc] initWithName:@"More options" target:self selector:@selector(more:)]
+    ];
+}
+- (BOOL)showsBrightnessOnClick {
+    if (_panel && _panel->connected()) return YES;
+    if (!_connectionAction) return NO;
+    const auto command = _connectionAction->data().value<wd::TrayCommand>();
+    return command == wd::TrayCommand::Disconnect || command == wd::TrayCommand::Undock;
+}
+- (void)refreshButton:(NSButton*)button {
+    if (!button || !_panel || !_connectionAction) return;
+    NSString* state = sessionStatus(*_panel);
+    NSString* help = @"Right-click for settings";
+    if ([self showsBrightnessOnClick])
+        help = [@"Click for brightness and disconnect controls\n" stringByAppendingString:help];
+    else if (_panel->canQueueConnection() && !_panel->busy() && !_panel->dirty())
+        help = [@"Click to connect when the PC is ready\n" stringByAppendingString:help];
+    else if (_connectionAction->isEnabled())
+        help = [NSString stringWithFormat:@"Click to %@\n%@",_connectionAction->text().toLower().toNSString(),help];
+    else if (!_panel->busy()) help = [@"Click to open settings\n" stringByAppendingString:help];
+    NSString* tip = [NSString stringWithFormat:@"Wireless Dock · %@\n%@",state,help];
+    if ([button.toolTip isEqualToString:tip]) return;
+    button.toolTip = tip;
+    [button setAccessibilityValue:state];
+    [button setAccessibilityHelp:help];
+}
 - (void)shutdown {
     [_popover close];
     _status.button.target = nil;
     if (_status) [NSStatusBar.systemStatusBar removeStatusItem:_status];
     _panel = nullptr;
     _menu = nullptr;
+    _settingsAction = _connectionAction = nullptr;
 }
-- (void)more:(id)sender {
+- (BOOL)openSettings {
     [_popover close];
-    if (!_menu) return;
-    NSMenu* native = _menu->toNSMenu();
-    [native popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSMinY(_status.button.bounds)) inView:_status.button];
-}
-- (void)settingsClicked:(id)sender {
-    [_popover close];
+    if (!_settingsAction || !_settingsAction->isEnabled()) return NO;
     _settingsAction->trigger();
+    return YES;
+}
+- (BOOL)more:(id)sender {
+    [_popover close];
+    if (!_menu) return NO;
+    NSMenu* native = _menu->toNSMenu();
+    return [native popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSMinY(_status.button.bounds)) inView:_status.button];
 }
 - (void)connectionClicked:(id)sender {
     [_popover close];
-    _connectionAction->trigger();
+    if (_connectionAction && _connectionAction->isEnabled()) _connectionAction->trigger();
+    else if (_panel && !_panel->busy()) [self openSettings];
+    if (_panel && _panel->canQueueConnection() && _panel->busy()) [self present];
 }
 - (void)toggle:(id)sender {
-    NSEvent* e = NSApp.currentEvent;
-    if (e.type == NSEventTypeRightMouseUp || (e.modifierFlags & NSEventModifierFlagControl))
-        [self more:sender];
-    else if (_popover.shown) [_popover close];
-    else [self present];
+    [self activateForEvent:NSApp.currentEvent];
 }
-- (void)present {
+- (void)activateForEvent:(NSEvent*)e {
+    const bool mouse = e.type == NSEventTypeLeftMouseUp || e.type == NSEventTypeRightMouseUp;
+    if (mouse && e.clickCount > 1) return;
+    const auto flags = mouse ? e.modifierFlags : 0;
+    const bool secondary = e.type == NSEventTypeRightMouseUp || (flags & NSEventModifierFlagControl);
+    if (secondary) {
+        if (flags & NSEventModifierFlagOption) [self more:nil];
+        else [self openSettings];
+    } else if ([self showsBrightnessOnClick] || (flags & NSEventModifierFlagOption)) {
+        if (_popover.shown) [_popover close];
+        else [self present];
+    } else [self connectionClicked:nil];
+}
+- (BOOL)present {
+    if (!_panel || !_status.button) return NO;
     [self refresh];
     if (!_popover.shown) {
         [_popover showRelativeToRect:_status.button.bounds ofView:_status.button preferredEdge:NSRectEdgeMinY];
     }
+    return _popover.shown;
 }
-- (void)changed:(NSSlider*)sender {
+- (void)changed:(WDBrightnessSlider*)sender {
     auto row = (WDBrightnessRow*)sender.superview;
-    if (!_panel || ![_rows containsObject:row] || !sender.enabled || row.pending) return;
-    const auto role = QString::fromNSString(row.role);
+    if (!_panel || ![_rows containsObject:row] || !sender.enabled) return;
     const int level = qBound(0,qRound(sender.doubleValue),100);
-    const auto values = _panel->brightness();
-    bool same = false;
+    const auto role = QString::fromNSString(row.role);
     for (const auto& entry : _panel->settings()["monitors"].toList()) {
         const auto m = entry.toMap();
-        if (m["role"] == role && m["screen"] == QString::fromNSString(row.screen)) same = true;
-    }
-    if (!same || _panel->busy() || !_panel->remoteAvailable() || !values.contains(role) ||
-        values.value(role).toInt() == level) {
-        [self refresh];
+        if (m["role"] != role || m["screen"] != QString::fromNSString(row.screen)) continue;
+        row.value.stringValue = [NSString stringWithFormat:@"%d%%",level];
+        _panel->adjustBrightness(role,level,!sender.trackingBrightness);
         return;
     }
-    row.pending = YES;
-    const auto request = ++row.revision;
-    row.value.stringValue = [NSString stringWithFormat:@"%d%%",level];
-    row.value.textColor = NSColor.controlAccentColor;
-    sender.enabled = NO;
-    _panel->requestBrightness(role,level);
-    __weak WDBrightnessPopover* weakSelf = self;
-    __weak WDBrightnessRow* weakRow = row;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-        WDBrightnessRow* updated = weakRow;
-        if (updated && updated.pending && updated.revision == request) {
-            updated.pending = NO;
-            [weakSelf refresh];
-        }
-    });
 }
 - (void)refresh {
     if (!_panel) return;
     const bool live = _panel->remoteAvailable() && _panel->connected();
-    const auto levels = _panel->brightness();
+    const auto levels = _panel->brightnessPreview();
     const auto monitors = _panel->settings()["monitors"].toList();
     const bool classic = monitors.size()==3 && monitors[0].toMap()["role"]=="left" &&
                          monitors[1].toMap()["role"]=="center" && monitors[2].toMap()["role"]=="right";
     NSUInteger n = 0;
+    CGFloat height = 0;
     if (live) for (const auto& entry : monitors) {
         const auto m = entry.toMap();
         if (!m["enabled"].toBool() || !m["present"].toBool()) continue;
@@ -214,7 +280,7 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
             row = nil;
         }
         if (!row) {
-            row = [[WDBrightnessRow alloc] initWithFrame:NSMakeRect(0,n*rowH,width,rowH)];
+            row = [[WDBrightnessRow alloc] initWithFrame:NSMakeRect(0,height,width,rowH)];
             row.role = role.toNSString();
             row.screen = screen.toNSString();
             row.slider.target = self;
@@ -222,10 +288,13 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
             [_rows insertObject:row atIndex:n];
             [_content addSubview:row];
         }
-        row.frame = NSMakeRect(0,n*rowH,width,rowH);
         row.name.stringValue = displayLabel(role,screen,int(n)+1,classic).toNSString();
+        row.name.toolTip = row.name.stringValue;
         [row.slider setAccessibilityLabel:[row.name.stringValue stringByAppendingString:@" brightness"]];
         [row readback:levels.value(role,-1).toInt() available:!_panel->busy()];
+        const CGFloat h = row.slider.hidden ? compactH : rowH;
+        row.frame = NSMakeRect(0,height,width,h);
+        height += h;
         ++n;
     }
     while (_rows.count > n) {
@@ -233,27 +302,49 @@ QString displayLabel(const QString& role, const QString& screen, int ordinal, bo
         [_rows removeLastObject];
     }
     _message.hidden = n>0;
-    _message.stringValue = _panel->busy() ? @"Connecting…" : !_panel->remoteAvailable() ?
-        @"Waiting for PC" : live ? @"No active displays" : @"Displays disconnected";
+    _message.stringValue = live ? @"No active displays" : sessionStatus(*_panel);
     _scroll.hidden = n==0;
     const CGFloat screenH = (_status.button.window.screen ?: NSScreen.mainScreen).visibleFrame.size.height;
-    const CGFloat bodyH = n ? MIN(n*rowH, MAX(2*rowH,screenH*0.65-headerH-footerH)) : 35;
+    const CGFloat bodyH = n ? MIN(height, MAX(2*rowH,screenH*0.65-headerH-footerH)) : 35;
     _scroll.frame = NSMakeRect(0,headerH,width,bodyH);
-    _content.frame = NSMakeRect(0,0,width,n*rowH);
+    _content.frame = NSMakeRect(0,0,width,height);
     const CGFloat bottom = headerH+bodyH;
     _divider.frame = NSMakeRect(inset,bottom,width-inset*2,1);
     _settings.frame = NSMakeRect(inset-2,bottom+10,165,31);
-    _connection.title = live ? @"Disconnect" : @"Connect";
-    _connection.enabled = _connectionAction->isEnabled() && !_panel->busy();
+    _connection.title = _connectionAction->text().toNSString();
+    _connection.enabled = _connectionAction->isEnabled();
     _connection.frame = NSMakeRect(width-inset-96,bottom+12,100,28);
     _popover.contentSize = NSMakeSize(width,bottom+footerH);
 }
 @end
 
 namespace wd {
+TrayCommand updateConnectionAction(QAction& action,const ui::Panel& panel,bool hostActive,bool pending) {
+    const bool ready = panel.remoteAvailable() && panel.remoteLoaded();
+    auto apply = [&](TrayCommand command, const QString& text, bool enabled=true) {
+        action.setData(QVariant::fromValue(command));
+        action.setText(text);
+        action.setEnabled(enabled);
+        return command;
+    };
+    if (pending) return apply(TrayCommand::Pending, "Working…", false);
+    if (!ready && hostActive) return apply(TrayCommand::Undock, "Disconnect");
+    if (panel.canQueueConnection()) {
+        if (panel.busy()) return apply(TrayCommand::Cancel, "Cancel");
+        if (!panel.dirty()) return apply(TrayCommand::Connect, "Connect");
+    }
+    if (!ready) return apply(TrayCommand::Offline, "Connect", false);
+    if (panel.connected()) return apply(TrayCommand::Disconnect, "Disconnect");
+    if (panel.busy()) return apply(TrayCommand::Cancel, "Cancel");
+    if (hostActive) return apply(TrayCommand::Disconnect, "Disconnect");
+    if (panel.dirty() || (!panel.desktopLocked() && !panel.validation().isEmpty()))
+        return apply(TrayCommand::Review, "Review…");
+    return apply(TrayCommand::Connect, "Connect");
+}
+
 struct QuickBrightness::Impl {
     __strong WDBrightnessPopover* pop = [[WDBrightnessPopover alloc] initWithStatusItem:YES];
-    QTimer repaint;
+    bool repaintPending = false;
 };
 QuickBrightness::QuickBrightness(ui::Panel& panel,QMenu& menu,QAction& settings,QAction& connection)
     : d(std::make_unique<Impl>()) {
@@ -261,17 +352,26 @@ QuickBrightness::QuickBrightness(ui::Panel& panel,QMenu& menu,QAction& settings,
     d->pop.menu = &menu;
     d->pop.settingsAction = &settings;
     d->pop.connectionAction = &connection;
-    d->repaint.setSingleShot(true);
-    connect(&d->repaint,&QTimer::timeout,this,[this]{ if(d->pop.popover.shown) sync(); });
-    const auto changed = [this]{ d->repaint.start(0); };
-    connect(&panel,&ui::Panel::brightnessChanged,this,changed);
+    const auto changed = [this]{
+        if (d->repaintPending) return;
+        d->repaintPending = true;
+        QMetaObject::invokeMethod(this,[this]{
+            d->repaintPending = false;
+            sync();
+        },Qt::QueuedConnection);
+    };
+    connect(&panel,&ui::Panel::brightnessPreviewChanged,this,changed);
     connect(&panel,&ui::Panel::stateChanged,this,changed);
     connect(&panel,&ui::Panel::draftChanged,this,changed);
     connect(&panel,&ui::Panel::devicesChanged,this,changed);
     connect(&connection,&QAction::changed,this,changed);
+    sync();
 }
 QuickBrightness::~QuickBrightness(){ [d->pop shutdown]; }
 bool QuickBrightness::isVisible() const { return d->pop.popover.shown; }
 void QuickBrightness::show(){ [d->pop present]; }
-void QuickBrightness::sync(){ [d->pop refresh]; }
+void QuickBrightness::sync(){
+    [d->pop refreshButton:d->pop.status.button];
+    if (isVisible()) [d->pop refresh];
+}
 }

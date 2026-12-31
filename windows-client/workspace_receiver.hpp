@@ -2,292 +2,327 @@
 #pragma once
 #include "client.hpp"
 #include "exchange.hpp"
-#include "workspace.hpp"
-#include <QElapsedTimer>
+#include "native_input.hpp"
+#include "receiver_turn.hpp"
+#include "windows_desktop.hpp"
+#include "window_mover.hpp"
+#include "native_scroll.hpp"
 #include <wd_ui.hpp>
-#include <QApplication>
-#include <algorithm>
-#include <optional>
-#include <utility>
 #include <QCursor>
-#include <QMessageBox>
+#include <QElapsedTimer>
+#include <QPointer>
 #include <QSettings>
-#include <QScreen>
-#include <QtGui/qscreen_platform.h>
-#include <windows.h>
+#include <QTimer>
 
 namespace wd::desk {
-class Receiver final:public QObject {
-    Client& client;
-    ui::Panel& panel;
-    Exchange exchange;
-    DropShelf shelf;
-    QElapsedTimer duration;
-    int moves=0;
-    bool nativeVisible=false;
-    std::optional<QPoint> lastTarget;
-    qint64 turn=0;
-    QHash<QString,QPointer<QScreen>> screens;
-    QSet<int> held,buttons;
-    QString active;
-    QTimer watchdog,drag;
-    bool shared=false;
-    static QRect physical(QScreen* screen){
-        if(!screen) return {};
-        auto* native=screen->nativeInterface<QNativeInterface::QWindowsScreen>();
-        MONITORINFO info{};
-        info.cbSize=sizeof(info);
-        if(!native || !GetMonitorInfoW(native->handle(),&info)) return {};
-        const auto& r=info.rcMonitor;
-        return {r.left,r.top,r.right-r.left,r.bottom-r.top};
-    }
-    static bool key(int vk,bool press){
-        INPUT e{};
-        e.type=INPUT_KEYBOARD;
-        e.ki.wVk=WORD(vk);
-        e.ki.dwFlags=press ? 0 : KEYEVENTF_KEYUP;
-        if((vk>=VK_PRIOR && vk<=VK_DELETE) || vk==VK_LWIN || vk==VK_RWIN ||
-           vk==VK_RCONTROL || vk==VK_RMENU || vk==VK_DIVIDE) e.ki.dwFlags|=KEYEVENTF_EXTENDEDKEY;
-        return SendInput(1,&e,sizeof(e))==1;
-    }
-    static bool mouse(DWORD flags,int data=0){
-        INPUT e{};e.type=INPUT_MOUSE;e.mi.dwFlags=flags;e.mi.mouseData=DWORD(data);
-        return SendInput(1,&e,sizeof(e))==1;
-    }
-    static bool button(int index,bool press){
-        constexpr DWORD flags[][2]={{MOUSEEVENTF_LEFTUP,MOUSEEVENTF_LEFTDOWN},{MOUSEEVENTF_RIGHTUP,MOUSEEVENTF_RIGHTDOWN},
-            {MOUSEEVENTF_MIDDLEUP,MOUSEEVENTF_MIDDLEDOWN},{MOUSEEVENTF_XUP,MOUSEEVENTF_XDOWN},{MOUSEEVENTF_XUP,MOUSEEVENTF_XDOWN}};
-        return index>=0 && index<5 && mouse(flags[index][press],index<3 ? 0 : index-2);
-    }
-    // Let a view-only stream own the cursor on return. Its native
-    // WM_SETCURSOR handler hides it until the next real Windows move.
-    bool parkPointer(){
-        POINT current{};
-        if(!lastTarget || !GetCursorPos(&current) ||
-           !canPark(physical(screens.value(active)),*lastTarget,QPoint(current.x,current.y))) return false;
-        HWND target=nullptr;
-        qint64 nearest=std::numeric_limits<qint64>::max();
-        POINT p{};
-        for(int i=0;i<client.screenCount();++i){
-            auto* window=client.streamWindow(i);
-            if(!window || !window->isExposed() || window->visibility()!=QWindow::FullScreen) continue;
-            const auto hwnd=reinterpret_cast<HWND>(window->winId());
-            RECT r{};
-            if(!hwnd || !GetClientRect(hwnd,&r) || r.right<20 || r.bottom<20) continue;
-            POINT offset{};
-            if(!ClientToScreen(hwnd,&offset)) continue;
-            const QRect screen(offset.x,offset.y,r.right,r.bottom);
-            if(screen.contains(*lastTarget)) continue;
-            const auto candidate=streamBoundary(screen,*lastTarget);
-            const auto d=candidate-*lastTarget;
-            const qint64 distance=qint64(d.x())*d.x()+qint64(d.y())*d.y();
-            const POINT pos{candidate.x(),candidate.y()};
-            if(distance>=nearest || WindowFromPoint(pos)!=hwnd) continue;
-            nearest=distance;target=hwnd;p=pos;
-        }
-        if(!target || !GetCursorPos(&current) || QPoint(current.x,current.y)!=*lastTarget ||
-           WindowFromPoint(p)!=target) return false;
-        // Clear our cursor before the handoff so the compositor cannot
-        // show an arrow at the destination before WM_SETCURSOR arrives.
-        const auto previousCursor=SetCursor(nullptr);
-        if(!SetCursorPos(p.x,p.y) || !GetCursorPos(&current) || WindowFromPoint(current)!=target){
-            SetCursor(previousCursor);
-            return false;
-        }
-        SetCursor(nullptr);
-        return true;
-    }
-    void release(bool park=false){
-        watchdog.stop();
-        for(int b:std::as_const(buttons)) button(b,false);
-        for(int k:std::as_const(held)) key(k,false);
-        const bool parked=park && !active.isEmpty() && parkPointer();
-        if(!active.isEmpty() && diagnostics)
-            diagnostics(QString("Windows control %1 ms moves=%2 native=%3 parked=%4")
-                        .arg(duration.elapsed()).arg(moves).arg(nativeVisible).arg(parked));
-        moves=0;nativeVisible=false;lastTarget.reset();
-        held.clear();buttons.clear();active.clear();
-    }
-    void abortInput(){
-        release(true);
-        client.sendDesk({{"op","leave"},{"turn",turn}});
-    }
-    void clear(){
-        release();drag.stop();shelf.hide();exchange.reset();screens.clear();shared=false;
-    }
-    static bool consoleActive(){
-        DWORD session=0;
-        if(!ProcessIdToSessionId(GetCurrentProcessId(),&session) || session!=WTSGetActiveConsoleSessionId()) return false;
-        HDESK desktop=OpenInputDesktop(0,FALSE,DESKTOP_READOBJECTS);
-        if(!desktop) return false;
-        wchar_t name[128]={};
-        DWORD size=0;
-        const bool ok=GetUserObjectInformationW(desktop,UOI_NAME,name,sizeof(name),&size) && !_wcsicmp(name,L"Default");
-        CloseDesktop(desktop);
-        return ok;
-    }
-    bool allowed() const {
-        const auto peer=QSettings().value("trusted").toByteArray();
-        return !peer.isEmpty() && QSettings().value("workspacePeer").toByteArray()==peer;
-    }
-    void bind(){
-        clear();
-        const auto rows=panel.settings()["monitors"].toList();
-        if(!allowed() || !consoleActive()) return;
-        for(int i=0;i<client.screenCount();++i){
-            for(const auto& item:rows){
-                const auto m=item.toMap();
-                if(m["role"]==client.screenRole(i) && m["enabled"].toBool() && m["source"]=="windows" &&
-                   m["macInput"].toBool() && client.outputScreen(i) && client.outputScreen(i)->name()==m["screen"].toString())
-                    screens.insert(client.screenRole(i),client.outputScreen(i));
-            }
-        }
-        if(!screens.isEmpty()) drag.start(40);
-    }
-    QRect currentScreen() const{
-        const auto p=QCursor::pos();
-        for(const auto& screen:screens)
-            if(screen && screen->geometry().contains(p)) return screen->geometry();
-        return {};
-    }
-    bool position(const QJsonObject& m){
-        const int x=m["x"].toInt(-1),y=m["y"].toInt(-1);
-        auto r=physical(screens.value(active));
-        if(x<0 || y<0 || x>65535 || y>65535 || r.isEmpty()) return false;
-        const int px=r.x()+MulDiv(x,r.width()-1,65535);
-        const int py=r.y()+MulDiv(y,r.height()-1,65535);
-        INPUT e{};
-        e.type=INPUT_MOUSE;
-        e.mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
-        e.mi.dx=normalized(px,GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_CXVIRTUALSCREEN));
-        e.mi.dy=normalized(py,GetSystemMetrics(SM_YVIRTUALSCREEN),GetSystemMetrics(SM_CYVIRTUALSCREEN));
-        if(e.mi.dx<0 || e.mi.dy<0) return false;
-        POINT before{},after{};
-        GetCursorPos(&before);
-        // A pointer warp leaves Windows in the CURSOR_SUPPRESSED state.
-        // Generate a genuine mouse move in the same input queue as clicks.
-        if(SendInput(1,&e,sizeof(e))!=1 || !GetCursorPos(&after)) return false;
-        if(!r.contains(after.x,after.y)) return false;
-        lastTarget=QPoint(px,py);
-        if(before.x!=after.x || before.y!=after.y) ++moves;
-        if(!nativeVisible) checkCursor();
-        return true;
-    }
-    void checkCursor(){
-        CURSORINFO ci{sizeof(CURSORINFO)};
-        if(GetCursorInfo(&ci) && (ci.flags&CURSOR_SHOWING) && ci.hCursor) nativeVisible=true;
-    }
-    void receive(const QJsonObject& m){
-        const QString op=m["op"].toString();
-        if(op=="setup"){
-            bind();
-            const auto peer=QSettings().value("trusted").toByteArray();
-            shared=!screens.isEmpty() && QSettings().value("sharingPeer").toByteArray()==peer;
-            exchange.enable(shared && m["clipboard"].toBool(),shared && m["files"].toBool());
-            client.sendDesk({{"op","available"},{"input",!screens.isEmpty()},{"sharing",shared}});
-            return;
-        }
-        if(screens.isEmpty() || !client.running()) return;
-        if(shared && exchange.receive(m)) return;
-        if(op=="clipboard" && shared){exchange.pushClipboard(true);return;}
-        if(op=="leave"){
-            if(m["turn"].toInteger(turn)!=turn) return;
-            const bool copy=!active.isEmpty() && shared && m["copy"].toBool();
-            release(true);
-            if(m.contains("turn")) client.sendDesk({{"op","returned"},{"turn",turn}});
-            if(copy) exchange.pushClipboard();
-            return;
-        }
-        if(op=="enter"){
-            turn=m["turn"].toInteger();
-            if(!consoleActive()) return abortInput();
-            bool first=active.isEmpty();
-            release();
-            duration.restart();
-            active=m["role"].toString();
-            if(!screens.value(active) || !position(m)) return abortInput();
-            if(first) exchange.baseline();
-            watchdog.start(1800);
-            client.sendDesk({{"op","entered"},{"role",active},{"turn",turn}});
-            return;
-        }
-        if(m["turn"].toInteger()!=turn) return;
-        if(active.isEmpty() || !screens.value(active) || m["role"]!=active) return abortInput();
-        watchdog.start(1800);
-        if(op=="keep"){client.sendDesk({{"op","alive"},{"role",active},{"turn",turn}});return;}
-        if(op=="move"){
-            if(!position(m)) abortInput();
-            return;
-        }
-        if(op=="key"){
-            const int vk=m["vk"].toInt();
-            if(vk<8 || vk>222 || !m["down"].isBool()) return abortInput();
-            const bool down=m["down"].toBool();
-            if(!down && !held.contains(vk)) return;
-            if(down){
-                const auto foreground=GetForegroundWindow();
-                RECT bounds{};
-                if(!foreground || !GetWindowRect(foreground,&bounds)) return;
-                const bool onScreen=physical(screens.value(active)).intersects(
-                    QRect(bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top));
-                const bool windowKey=windowShortcut(vk,held.contains(VK_MENU),held.contains(VK_LWIN),
-                                                     held.contains(VK_SHIFT),held.contains(VK_CONTROL));
-                if(!onScreen && !windowKey) return;
-                DWORD pid=0;
-                if(!GetWindowThreadProcessId(foreground,&pid)) return;
-                // Never move the stream covering the application.
-                if(pid==GetCurrentProcessId() && (!windowKey || vk==VK_LEFT || vk==VK_RIGHT)) return;
-            }
-            if(!key(vk,down)) return abortInput();
-            if(down) held.insert(vk);else held.remove(vk);
-            return;
-        }
-        if(op=="button"){
-            const int b=m["button"].toInt(-1);
-            if(!m["down"].isBool() || b<0 || b>4) return abortInput();
-            const bool down=m["down"].toBool();
-            if(down==buttons.contains(b)) return;
-            if(down && !position(m)) return abortInput();
-            if(!button(b,down)) return abortInput();
-            if(down) buttons.insert(b);else buttons.remove(b);
-        }else if(op=="wheel"){
-            for(auto axis:{"horizontal","vertical"}){
-                const int amount=std::clamp(m[axis].toInt(),-2400,2400);
-                if(amount && !mouse(axis[0]=='h'?MOUSEEVENTF_HWHEEL:MOUSEEVENTF_WHEEL,amount)) return abortInput();
-            }
-        }else abortInput();
-    }
+class Receiver final : public QObject {
+    using Ticket = ReceiverTurn::Ticket;
+    using WireId = ReceiverTurn::WireId;
+    using Phase = ReceiverTurn::Phase;
+
+    struct Output {
+        QString role;
+        QPointer<QScreen> screen;
+    };
+    struct Return {
+        Ticket ticket;
+        bool reply;
+        bool copy;
+        qint64 started;
+        QString summary;
+        QString first;
+    };
+
 public:
     std::function<void(QString)> diagnostics;
-    Receiver(Client& c,ui::Panel& p):client(c),panel(p),exchange([this](auto m){return client.sendDesk(m);}),shelf(exchange,"Mac"){
-        exchange.clipboardRevision=[]{return quint64(GetClipboardSequenceNumber());};
-        watchdog.setSingleShot(true);
-        connect(&watchdog,&QTimer::timeout,this,[this]{abortInput();});
-        connect(&client,&Client::deskReleased,this,[this]{clear();});
-        connect(&client,&Client::deskMessage,this,[this](QJsonObject m){receive(m);});
-        connect(&drag,&QTimer::timeout,this,[this]{
-            if(!consoleActive()){
-                abortInput();clear();return;
-            }
-            if(!active.isEmpty()){
-                auto* screen=screens.value(active).data();
-                const auto r=physical(screen);
-                if(r.isEmpty()) return abortInput();
-                if(!nativeVisible) checkCursor();
-            }
-            if(!exchange.available()) return;
-            shelf.updateDrag((GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0,currentScreen());
-        });
-        exchange.notify=[this](QString s){
-            auto r=currentScreen();
-            if(r.isEmpty() && !screens.isEmpty() && screens.begin().value()) r=screens.begin().value()->geometry();
-            shelf.message(s,r);
+
+    Receiver(Client& c, ui::Panel& p, WindowsDesktop& system)
+        : client(c), panel(p), desktop(system),
+          exchange([this](auto m){ return client.sendDesk(m); }), shelf(exchange, "Mac") {
+        clock.start();
+        windows.allowed = [this] { return turn.confirmed() && ready() && !input.dragging(); };
+        windows.moved = [this](bool automatic) {
+            if (diagnostics) diagnostics(automatic ? "Window followed launch" : "Window moved by shortcut");
         };
-        connect(&panel,&ui::Panel::workspacePermissionChanged,this,[this]{
-            abortInput();clear();
-            if(client.running()) client.sendDesk({{"op","reset"}});
+        connect(&client, &Client::online, this, [this] {
+            presenting = false;
+            turn.newSession();
+            detach();
+        });
+        connect(&client, &Client::presentationChanged, this, [this](bool visible) {
+            presenting = visible;
+            if (!visible) invalidate();
+        });
+        connect(&client, &Client::deskReleased, this, [this]{ invalidate(); });
+        connect(&client, &Client::deskMessage, this, &Receiver::receive);
+        connect(&client, &Client::selectedOutputRemoved, this, [this] {
+            if (client.supportsUpdates() && outputs.isEmpty()) requestSetup();
+        });
+        connect(&client, &Client::applied, this, [this]{ if (resetPending) requestSetup(); });
+        connect(&panel, &ui::Panel::workspacePermissionChanged, this, [this]{
+            interrupt();
+            requestSetup();
+        });
+        auto motion = [this]{shelf.setMotion(panel.draft()["motion"].toBool());};
+        motion();
+        connect(&panel,&ui::Panel::draftChanged,this,motion);
+        exchange.clipboardRevision = []{ return quint64(GetClipboardSequenceNumber()); };
+        exchange.notify = [this](QString text) {
+            auto r = currentScreen();
+            if (r.isEmpty() && !outputs.isEmpty() && outputs.front().screen)
+                r = outputs.front().screen->geometry();
+            shelf.message(text, r);
+        };
+        connect(&drag, &QTimer::timeout, this, [this]{
+            if (ready() && exchange.available())
+                shelf.updateDrag(input.pressed(0) || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, currentScreen());
         });
     }
-    ~Receiver() override {clear();}
+    ~Receiver() override { invalidate(); }
+
+    void setDesktopAvailable(bool available) {
+        if (available) return requestSetup();
+        interrupt();
+        if (presenting && client.running())
+            client.sendDesk({{"op","available"},{"input",false},{"sharing",false},{"locked",true}});
+    }
+
+private:
+    Client& client;
+    ui::Panel& panel;
+    WindowsDesktop& desktop;
+    ReceiverTurn turn;
+    NativeInput input;
+    NativePointer pointer;
+    WindowMover windows{client};
+    NativeScroll scroll;
+    Exchange exchange;
+    DropShelf shelf;
+    QList<Output> outputs;
+    QTimer drag;
+    QElapsedTimer clock;
+    qint64 started = 0;
+    bool presenting = false;
+    bool resetPending = false;
+    bool sharing = false;
+
+    bool ready() { return presenting && client.running() && desktop.readyForInput(); }
+
+    void requestSetup() {
+        resetPending = ready();
+        if (!resetPending || client.applying()) return;
+        resetPending = false;
+        client.sendDesk({{"op","reset"}});
+    }
+
+    void detach() {
+        scroll.reset();
+        windows.cancel();
+        resetPending = sharing = false;
+        drag.stop();
+        input.release(desktop.readyForInput());
+        pointer = {};
+        outputs.clear();
+        shelf.dismiss();
+        exchange.reset();
+    }
+
+    void invalidate() {
+        turn.disable();
+        detach();
+    }
+
+    void interrupt() {
+        const bool owned = turn.ownsPointer();
+        const qint64 id = turn.ticket().id;
+        invalidate();
+        if (owned) client.sendDesk({{"op","leave"},{"turn",id}});
+    }
+
+    QList<Output> authorizedOutputs() const {
+        QList<Output> list;
+        const auto rows = panel.settings()["monitors"].toList();
+        for (int i = 0; i < client.screenCount(); ++i) {
+            auto* screen = client.outputScreen(i);
+            if (!screen) continue;
+            const auto role = client.screenRole(i);
+            for (const auto& item : rows) {
+                const auto row = item.toMap();
+                if (row["role"] == role && row["enabled"].toBool() && row["source"] == "windows" &&
+                    row["macInput"].toBool() && row["screen"].toString() == screen->name()) {
+                    list.append(Output{role, screen});
+                    break;
+                }
+            }
+        }
+        return list;
+    }
+
+    void setup(WireId id, const QJsonObject& m) {
+        QSettings prefs;
+        const auto peer = prefs.value("trusted").toByteArray();
+        const bool allowed = !peer.isEmpty() && prefs.value("workspacePeer").toByteArray() == peer;
+        auto next = allowed && ready() ? authorizedOutputs() : QList<Output>{};
+        if (!turn.setup(id, int(next.size()))) return;
+        const auto binding = turn.ticket();
+        detach();
+        if (!turn.current(binding)) return;
+        outputs = std::move(next);
+        sharing = !outputs.isEmpty() && prefs.value("sharingPeer").toByteArray() == peer;
+        exchange.enable(sharing && m["clipboard"].toBool(), sharing && m["files"].toBool());
+        if (exchange.available()) drag.start(40);
+        const bool pan = !outputs.isEmpty() && scroll.available();
+        client.sendDesk({{"op","available"},{"input",!outputs.isEmpty()},{"sharing",sharing},{"panVersion",pan?1:0},
+                         {"windowMoveVersion",1},{"locked",!desktop.isAvailable()}});
+    }
+
+    QRect currentScreen() const {
+        const auto p = QCursor::pos();
+        for (const auto& output : outputs)
+            if (output.screen && output.screen->geometry().contains(p)) return output.screen->geometry();
+        return {};
+    }
+
+    int findOutput(const QJsonValue& role) const {
+        for (int i = 0; i < outputs.size(); ++i)
+            if (role == outputs[i].role) return i;
+        return -1;
+    }
+
+    void enter(WireId id, const QJsonObject& m) {
+        const int selected = input.dragging() ? -1 : findOutput(m["role"]);
+        const auto action = turn.enter(id, selected, clock.elapsed());
+        if (action == ReceiverTurn::Entry::Ignore) return;
+        scroll.interrupt();
+        windows.cancel();
+        const auto t = turn.ticket();
+        if (action == ReceiverTurn::Entry::Reject) {
+            input.release(true);
+            pointer = {};
+            client.sendDesk({{"op","leave"},{"turn",qint64(t.id)}});
+            return;
+        }
+        const bool first = action == ReceiverTurn::Entry::Start;
+        if (first) started = clock.elapsed();
+        if (!pointer.position(outputs[selected].screen, m, NativePointer::Action::Enter)) return abortTurn();
+        if (first) exchange.baseline();
+        confirm(t);
+    }
+
+    void confirm(Ticket t) {
+        if (!turn.in(t, Phase::Entering) || !ready()) return;
+        const auto& output = outputs[turn.output()];
+        if (!output.screen) return abortTurn();
+        if (pointer.visibleAtTarget()) {
+            if (!turn.confirm(t, clock.elapsed())) return;
+            client.sendDesk({{"op","entered"},{"role",output.role},{"turn",qint64(t.id)}});
+            return checkTimeout(t);
+        }
+        const auto delay = turn.nextCheck(t, clock.elapsed());
+        if (!delay) return abortTurn();
+        QTimer::singleShot(delay, Qt::PreciseTimer, this, [this,t]{ confirm(t); });
+    }
+
+    void checkTimeout(Ticket t) {
+        const auto ms = turn.watchdog(t, clock.elapsed());
+        if (ms < 0) return;
+        if (!ms) {
+            if (ready()) abortTurn();
+            return;
+        }
+        QTimer::singleShot(ms, Qt::PreciseTimer, this, [this,t]{ checkTimeout(t); });
+    }
+
+    void abortTurn() { leave(turn.ticket().id, false, true); }
+
+    void leave(WireId id, bool copy, bool failed = false) {
+        const auto now = clock.elapsed();
+        const bool confirmed = turn.confirmed();
+        if (!turn.leave(id, now)) return;
+        scroll.interrupt();
+        windows.cancel();
+        const auto t = turn.ticket();
+        input.release(true);
+        const auto summary = QString("Windows control %1 ms moves=%2 native=%3 panUsedInSession=%4 wheelUsedInSession=%5")
+                             .arg(now-started).arg(pointer.moves()).arg(confirmed)
+                             .arg(scroll.usedTouchpad()).arg(scroll.usedWheel());
+        const auto status = pointer.park(client, outputs[turn.output()].screen);
+        pointer = {};
+        if (failed) client.sendDesk({{"op","leave"},{"turn",qint64(t.id)}});
+        finish({t, !failed && id.has_value(), copy && sharing, now, summary, {}}, status);
+    }
+
+    void finish(Return request, const NativePointer::Parking& result) {
+        if (!turn.in(request.ticket, Phase::Returning)) return;
+        if (result.pending) {
+            const auto delay = turn.nextCheck(request.ticket, clock.elapsed());
+            if (delay) {
+                if (request.first.isEmpty()) request.first = result.reason;
+                QTimer::singleShot(delay, Qt::PreciseTimer, this, [this,request,landing=*result.pending] {
+                    if (!turn.in(request.ticket, Phase::Returning) || !ready()) return;
+                    finish(request, NativePointer::verify(client, landing, NativePointer::Check::Retry));
+                });
+                return;
+            }
+        }
+        if (!turn.finish(request.ticket)) return;
+        if (request.reply)
+            client.sendDesk({{"op","returned"},{"turn",qint64(request.ticket.id)},{"parked",result.parked}});
+        if (request.copy && turn.current(request.ticket) && sharing && ready()) exchange.pushClipboard();
+        if (!diagnostics) return;
+        auto log = request.summary + QString(" parked=%1 park=%2 turn=%3")
+                   .arg(result.parked).arg(result.reason).arg(qint64(request.ticket.id));
+        if (!request.first.isEmpty())
+            log += QString(" recheck=%1ms first=%2").arg(clock.elapsed()-request.started).arg(request.first);
+        diagnostics(log);
+    }
+
+    void receive(const QJsonObject& m) {
+        if (!presenting || !client.running()) return;
+        const auto op = m["op"].toString();
+        const WireId id = m.contains("turn") ? WireId{m["turn"].toInteger(-1)} : std::nullopt;
+        if (op == "setup") return setup(id, m);
+        if (outputs.isEmpty() || !ready()) return;
+        if (op == "enter") return enter(id, m);
+        if (op == "leave") return leave(id, m["copy"].toBool());
+        if (op != "keep" && op != "move" && op != "key" && op != "wheel" && op != "button" &&
+            op != "windowHere") {
+            if (sharing && op == "clipboard") exchange.pushClipboard(true);
+            else if (sharing) exchange.receive(m);
+            return;
+        }
+        const int selected = findOutput(m["role"]);
+        if (!turn.accept(id, selected, clock.elapsed())) return;
+        const auto& output = outputs[selected];
+        if (!output.screen) return abortTurn();
+        const qint64 token = turn.ticket().id;
+        if (op == "keep") {
+            client.sendDesk({{"op","alive"},{"role",output.role},{"turn",token}});
+        } else if (op == "move") {
+            if (!pointer.position(output.screen, m, NativePointer::Action::Move)) abortTurn();
+        } else if (op == "key") {
+            if (m["down"].toBool()) windows.cancel();
+            if (!m["down"].isBool() || !input.key(output.screen, m["vk"].toInt(), m["down"].toBool())) abortTurn();
+        } else if (op == "windowHere") {
+            if (id) windows.bring(output.screen);
+        } else if (op == "wheel") {
+            if (!scroll.deliver(m)) abortTurn();
+        } else if (op == "button") {
+            const int code = m["button"].toInt(-1);
+            const bool down = m["down"].toBool();
+            if (!m["down"].isBool() || code < 0 || code > 4) return abortTurn();
+            if (input.pressed(code) == down) return;
+            if (down && !pointer.position(output.screen, m, NativePointer::Action::Press)) return abortTurn();
+            if (down) {
+                scroll.interrupt();
+                if (!code && id && m["openHere"].toBool() && !input.dragging()) windows.press(output.screen);
+                else windows.cancel();
+            }
+            if (!input.button(code, down)) return abortTurn();
+            if (!code && !down) windows.release();
+            if (code == 1 && !down && m["click"].toInteger() > 0)
+                client.sendDesk({{"op","clicked"},{"turn",token},{"click",m["click"].toInteger()}});
+        }
+    }
 };
 }
