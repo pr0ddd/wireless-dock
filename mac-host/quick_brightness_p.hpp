@@ -24,7 +24,7 @@
 @property(nonatomic,strong) NSImageView* bright;
 @end
 
-@interface WDBrightnessPopover : NSObject
+@interface WDBrightnessPopover : NSObject <NSPopoverDelegate>
 @property(nonatomic,strong) NSStatusItem* status;
 @property(nonatomic,strong) NSPopover* popover;
 @property(nonatomic,strong) NSScrollView* scroll;
@@ -45,5 +45,6 @@
 - (BOOL)more:(id)sender;
 - (void)refresh;
 - (BOOL)present;
+- (void)handleMouseDownInWindow:(NSWindow*)window;
 - (void)shutdown;
 @end

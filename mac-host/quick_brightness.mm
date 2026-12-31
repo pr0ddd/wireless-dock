@@ -115,6 +115,11 @@ NSString* sessionStatus(const wd::ui::Panel& panel) {
 @end
 
 
+@interface WDBrightnessPopover ()
+@property(nonatomic,strong) id localClick;
+@property(nonatomic,strong) id externalClick;
+@end
+
 @implementation WDBrightnessPopover
 - (instancetype)initWithStatusItem:(BOOL)useItem {
     if ((self = [super init])) {
@@ -125,6 +130,7 @@ NSString* sessionStatus(const wd::ui::Panel& panel) {
         _rows = [NSMutableArray array];
         _popover = [NSPopover new];
         _popover.behavior = NSPopoverBehaviorTransient;
+        _popover.delegate = self;
         auto controller = [NSViewController new];
         auto root = [[WDBrightnessView alloc] initWithFrame:NSMakeRect(0,0,width,160)];
         controller.view = root;
@@ -197,7 +203,42 @@ NSString* sessionStatus(const wd::ui::Panel& panel) {
     [button setAccessibilityValue:state];
     [button setAccessibilityHelp:help];
 }
+- (void)handleMouseDownInWindow:(NSWindow*)window {
+    if (!_popover.shown) return;
+    if (window && (window == _popover.contentViewController.view.window || window == _status.button.window)) return;
+    for (WDBrightnessRow* row in _rows)
+        if (row.slider.trackingBrightness) return;
+    [_popover close];
+}
+- (void)stopClickMonitoring {
+    if (_localClick) [NSEvent removeMonitor:_localClick];
+    if (_externalClick) [NSEvent removeMonitor:_externalClick];
+    _localClick = _externalClick = nil;
+    [NSNotificationCenter.defaultCenter removeObserver:self name:NSApplicationDidResignActiveNotification object:NSApp];
+}
+- (void)resignedActive:(NSNotification*)note {
+    [self handleMouseDownInWindow:nil];
+}
+- (void)popoverDidShow:(NSNotification*)notification {
+    [self stopClickMonitoring];
+    const NSEventMask clicks=NSEventMaskLeftMouseDown|NSEventMaskRightMouseDown|NSEventMaskOtherMouseDown;
+    __weak WDBrightnessPopover* owner=self;
+    _localClick=[NSEvent addLocalMonitorForEventsMatchingMask:clicks handler:^NSEvent*(NSEvent* event){
+        [owner handleMouseDownInWindow:event.window];
+        return event;
+    }];
+    _externalClick=[NSEvent addGlobalMonitorForEventsMatchingMask:clicks handler:^(NSEvent*){
+        [owner handleMouseDownInWindow:nil];
+    }];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:)
+        name:NSApplicationDidResignActiveNotification object:NSApp];
+}
+- (void)popoverDidClose:(NSNotification*)notification {
+    [self stopClickMonitoring];
+}
 - (void)shutdown {
+    [self stopClickMonitoring];
+    _popover.delegate=nil;
     [_popover close];
     _status.button.target = nil;
     if (_status) [NSStatusBar.systemStatusBar removeStatusItem:_status];

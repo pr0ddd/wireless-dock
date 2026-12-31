@@ -17,6 +17,14 @@
 - (BOOL)present { ++_panels; return YES; }
 @end
 
+@interface WDTestBubble : NSPopover
+@property(nonatomic) BOOL visibleForTest;
+@end
+@implementation WDTestBubble
+- (BOOL)isShown { return _visibleForTest; }
+- (void)close { _visibleForTest=NO; }
+@end
+
 static NSEvent* click(NSEventType type, NSEventModifierFlags flags=0, NSInteger count=1) {
     return [NSEvent mouseEventWithType:type location:NSZeroPoint modifierFlags:flags
         timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:count pressure:0];
@@ -190,7 +198,8 @@ int main(int argc,char** argv) {
         return app.exec();
     }
     EXPECT(checkTray(panel)==0);
-    auto pop=[[WDBrightnessPopover alloc] initWithStatusItem:app.arguments().contains("--show")];
+    const bool nativeCheck=app.arguments().contains("--check-popover");
+    auto pop=[[WDBrightnessPopover alloc] initWithStatusItem:nativeCheck || app.arguments().contains("--show")];
     pop.panel=&panel;
     pop.settingsAction=&settings;
     pop.connectionAction=&connection;
@@ -209,6 +218,42 @@ int main(int argc,char** argv) {
     [pop refresh];
     EXPECT(pop.rows.count==3 && pop.message.hidden);
     EXPECT(pop.rows[1].slider.intValue==54 && pop.rows[1].slider.enabled);
+    if(nativeCheck){
+        auto outside=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,100,100)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        pop.popover.animates=NO;
+        QTimer::singleShot(100,&app,[&]{
+            if (![pop present]) app.exit(4);
+        });
+        QTimer::singleShot(420,&app,[&]{
+            if(!pop.popover.shown) {app.exit(5);return;}
+            auto row=pop.rows[1];
+            [row.slider beginAdjustment];
+            for(int level : {27,41,74,63}){
+                row.slider.intValue=level;
+                [row.slider sendAction:row.slider.action to:row.slider.target];
+                [pop refresh];
+                if(![row.value.stringValue isEqualToString:[NSString stringWithFormat:@"%d%%",level]]){
+                    app.exit(6);return;
+                }
+            }
+            [row.slider endAdjustment];
+            if (!pop.popover.shown || value!=63) {app.exit(7);return;}
+            auto event=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(5,5)
+                modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:outside.windowNumber
+                context:nil eventNumber:11 clickCount:1 pressure:1];
+            [NSApp sendEvent:event];
+        });
+        QTimer::singleShot(730,&app,[&]{
+            if(pop.popover.shown) {app.exit(8);return;}
+            if(![pop present]) {app.exit(9);return;}
+            [pop handleMouseDownInWindow:nil];
+        });
+        QTimer::singleShot(1000,&app,[&]{app.exit(pop.popover.shown?10:0);});
+        const auto result=app.exec();
+        [pop shutdown];
+        return result;
+    }
     if(app.arguments().contains("--show")){
         QTimer::singleShot(200,&app,[&]{[pop present];});
         QTimer::singleShot(900,&app,[&]{
@@ -224,6 +269,30 @@ int main(int argc,char** argv) {
         return app.exec();
     }
     auto row=pop.rows[1];
+    EXPECT(pop.popover.delegate==pop);
+    auto real=pop.popover;
+    auto bubble=[WDTestBubble new];
+    auto content=[NSViewController new];
+    auto window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,180,120)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    content.view=window.contentView;
+    bubble.contentViewController=content;
+    pop.popover=bubble;
+    bubble.visibleForTest=YES;
+    [pop handleMouseDownInWindow:window];
+    EXPECT(bubble.shown);
+    [row.slider beginAdjustment];
+    [pop handleMouseDownInWindow:nil];
+    EXPECT(bubble.shown);
+    [row.slider endAdjustment];
+    [pop handleMouseDownInWindow:nil];
+    EXPECT(!bubble.shown);
+    bubble.visibleForTest=YES;
+    auto outside=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,100,100)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    [pop handleMouseDownInWindow:outside];
+    EXPECT(!bubble.shown);
+    pop.popover=real;
     EXPECT(row.slider.continuous);
     [row.slider beginAdjustment];
     for (int level : {55, 62, 100, 0, 68}) {

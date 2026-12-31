@@ -33,7 +33,7 @@ and `WD_NOTARY_ISSUER` for a team key's issuer. Keep private keys outside the
 checkout. Never paste key contents into scripts or documentation.
 
 ```sh
-scripts/notarize-macos.sh dist/releases/WirelessDock-Host-0.1.0-51-arm64.dmg
+scripts/notarize-macos.sh dist/releases/WirelessDock-Host-0.1.0-52-arm64.dmg
 ```
 
 This step submits the signed DMG to Apple and waits for acceptance. Repeating
@@ -57,7 +57,7 @@ For an existing Developer ID installation, run a preflight with the current
 host still open. Use the actual path of the installed app.
 
 ```sh
-image=dist/releases/WirelessDock-Host-0.1.0-51-arm64.dmg
+image=dist/releases/WirelessDock-Host-0.1.0-52-arm64.dmg
 host="/Applications/Wireless Dock Host.app"
 scripts/update-macos.sh --check "$image" "$host"
 ```

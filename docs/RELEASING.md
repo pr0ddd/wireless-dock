@@ -1,7 +1,7 @@
 # Preparing a paired release
 
-Use one tag per public version. For example, `VERSION` containing `0.1.0+51`
-produces the public tag `v0.1.0` and build number 51. A replacement public
+Use one tag per public version. For example, `VERSION` containing `0.1.0+52`
+produces the public tag `v0.1.0` and build number 52. A replacement public
 release gets a new patch version. Both applications and DockControls must
 be built from the same commit.
 
@@ -14,14 +14,14 @@ be built from the same commit.
 5. Put the final DMG and ZIP in a fresh directory. From a clean checkout run the commands below. The checker uses Python 3 and `7zz` to read the property lists inside the DMG without launching either app.
 
 ```sh
-python3 scripts/source.py --output dist/kit/WirelessDock-source-0.1.0-51.tar.gz
+python3 scripts/source.py --output dist/kit/WirelessDock-source-0.1.0-52.tar.gz
 python3 scripts/check-release.py dist/kit
 (cd dist/kit && shasum -a 256 -c SHA256SUMS)
 ```
 
 The checker verifies package layout and versions. It cannot certify signing,
 distribution rights or hardware behavior. For an isolated rehearsal only,
-use `--development` with a versioned `WirelessDock-Host-Dev-0.1.0-51-arm64.dmg`.
+use `--development` with a versioned `WirelessDock-Host-Dev-0.1.0-52-arm64.dmg`.
 Normal verification rejects that build.
 
 ## GitHub Releases
