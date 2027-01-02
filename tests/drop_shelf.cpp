@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
     };
     const QRect screen(QCursor::pos()-QPoint(500,10),QSize(1001,700));
     auto enter=[&](QMimeData& data,Qt::DropAction effect=Qt::CopyAction){
-        QDragEnterEvent event({150,20},effect,&data,Qt::LeftButton,Qt::NoModifier);
+        QDragEnterEvent event(QPoint(150,20),effect,&data,Qt::LeftButton,Qt::NoModifier);
         app.sendEvent(&shelf,&event);
         return event.isAccepted();
     };
