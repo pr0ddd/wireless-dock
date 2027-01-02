@@ -4,7 +4,8 @@
   <a href="#demo"><strong>Watch the 23-second demo</strong></a> &nbsp; · &nbsp;
   <a href="docs/guide.md">User guide</a> &nbsp; · &nbsp;
   <a href="https://github.com/pr0ddd/wireless-dock/releases">Releases</a> &nbsp; · &nbsp;
-  <a href="#building-from-source">Build</a>
+  <a href="#building-from-source">Build</a> &nbsp; · &nbsp;
+  <a href="https://github.com/pr0ddd/wireless-dock/releases"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/pr0ddd/wireless-dock/badges/downloads.json" alt="Installer downloads" title="macOS DMG and Windows setup EXE downloads across all releases" align="middle" /></a>
 </p>
 
 **Wireless Dock** lets a MacBook use the monitors already connected to a Windows PC.
